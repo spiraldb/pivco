@@ -73,6 +73,42 @@ buffer barriers between dependent passes. The scalar pipelines also handle
 devices without suitable SIMD pipelines. Check
 `simd_unavailable_reason` to diagnose this fallback.
 
+## Decode directly from shared storage
+
+`MetalWorkspace` uses Metal shared storage. The GPU reads the same
+allocation the producer filled and writes the result directly into a
+second shared buffer. Temporary descriptors, bitmaps and ranks stay in
+private storage. The planner writes directory records, tree templates
+and alphabets directly into their Metal bindings. SIMD stages share one
+encoder and binding set. The Apple Paravirtual GPU uses separate scalar
+GPU passes for planning, preparation and decoding.
+
+```rust,no_run
+use std::io::Read;
+use pivco_metal::MetalWorkspace;
+
+fn read_batch(workspace: &mut MetalWorkspace, mut source: impl Read, stored: usize)
+    -> Result<&[u8], Box<dyn std::error::Error>>
+{
+    source.read_exact(workspace.input_mut(stored)?)?;
+    Ok(workspace.decode_shared()?)
+}
+```
+
+Initialize with `MetalWorkspace::new(&device)`. For several serialized
+containers in one allocation, call `workspace.prepare_batch(&ranges)?`
+after filling it. Ranges select complete containers in output order.
+The workspace reuses metadata until the input or selection changes.
+The first batch and growth can allocate and block.
+
+The CPU reads the directory and trees. The [shared GPU parser](../gpu-support/plan.h)
+checks block framing and builds the inputs to the specialized kernels.
+For a local benchmark with and without metadata refresh, run
+
+```sh
+PIVCO_GPU_PLANNING=1 cargo bench --locked --manifest-path pivco-metal/Cargo.toml --features metal --bench decode
+```
+
 ## Checks
 
 From this directory, run host tests with `cargo test --locked --features metal`.

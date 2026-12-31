@@ -25,6 +25,40 @@ pub(crate) fn launch(queue: usize, tiles: usize, has_children: bool) -> (usize, 
     }
 }
 
+// schedule_blocks fills these indirect grids after bitmap validation.
+// The first 16 bytes hold status and stride. Each grid is (x, 1, 1, padding).
+pub(crate) const GRIDS: usize = 6;
+pub(crate) const GRID_BYTES: usize = 16;
+
+// Only the root merge and direct queues can receive work on single-split
+// trees. On deeper trees, direct, general and three-split runs use original
+// data. Two intermediate merge queues then feed the final root merge.
+pub(crate) fn indirect_grids(
+    blocks: usize,
+    tiles: usize,
+    stride: usize,
+    root_only: bool,
+) -> impl Iterator<Item = (usize, usize, usize)> {
+    // Device scheduling keeps raw pairs packed even on shorter queues.
+    // Amortize their code loads over a full window on both wide passes.
+    let merge = if !root_only && tiles >= 8192 {
+        4
+    } else {
+        launch(1, tiles, false).0
+    };
+    let pipelines: [usize; GRIDS] = [0, 3, 2, 1, merge, merge];
+    pipelines
+        .into_iter()
+        .enumerate()
+        .filter_map(move |(i, pipeline)| {
+            if root_only && i != 0 && i != GRIDS - 1 {
+                return None;
+            }
+            let offset = (blocks + i * stride) * size_of::<Tile>();
+            Some((pipeline, offset, (i + 1) * GRID_BYTES))
+        })
+}
+
 // Bypasses have already been resolved. Stop at four splits since deeper
 // subtrees all use the same kernel, independent of the actual tree depth.
 fn splits(nodes: &[Node], id: u32, remaining: usize) -> usize {
@@ -506,6 +540,33 @@ pub(crate) fn schedule(plan: &mut DecodePlan, max_buffer: usize, max_depth: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indirect_grids_miri() {
+        for tiles in [512, 8191, 8192, PACKED_TILES, WINDOW_TILES] {
+            for root_only in [true, false] {
+                let stride = tiles * 2;
+                let blocks = tiles / 32;
+                let mut last = None;
+                let mut count = 0;
+                for (pipeline, offset, grid) in indirect_grids(blocks, tiles, stride, root_only) {
+                    assert!(pipeline < WIDTHS.len());
+                    let index = grid / GRID_BYTES - 1;
+                    assert!(index < GRIDS);
+                    assert_eq!(offset, (blocks + index * stride) * size_of::<Tile>());
+                    last = Some(pipeline);
+                    count += 1;
+                }
+                assert_eq!(count, if root_only { 2 } else { GRIDS });
+                let expected = match (root_only, tiles) {
+                    (false, 8192..) => 4,
+                    (true, PACKED_TILES..) => 5,
+                    _ => 1,
+                };
+                assert_eq!(last, Some(expected));
+            }
+        }
+    }
 
     // Five splits, with a literal sibling at every level.
     fn chain(lengths: [u32; 5]) -> DecodePlan {

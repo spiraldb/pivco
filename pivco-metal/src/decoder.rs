@@ -4,21 +4,155 @@
 use crate::{
     MetalDevice, bulk,
     device::{Buffer, Pipeline, SHARED, allocate, size as grid, upload},
-    schedule::{Dispatch, PACKED_TILES, PASSES, compact_bitmaps, launch, schedule, staging_depth},
+    schedule::{
+        Dispatch, GRID_BYTES, GRIDS, Merge, PACKED_TILES, PASSES, WIDTHS, compact_bitmaps,
+        indirect_grids, launch, schedule, staging_depth,
+    },
 };
 use core::ptr::NonNull;
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
 use objc2_metal::*;
 use pivco::{
     BytesView, Error, Result,
-    gpu::{DecodePlan, Tile},
+    gpu::{
+        DecodePlan, Node, Tile,
+        input::{DeviceLayout, MetadataSize, PlanBlock, Selection},
+    },
 };
 
 type Command = ProtocolObject<dyn MTLCommandBuffer>;
 const PRIVATE: MTLResourceOptions = MTLResourceOptions::StorageModePrivate;
 const GUARD: usize = 16;
 
+// Leave bounded headroom when a sequence of batches grows slightly.
+fn grown(old: usize, required: usize, limit: usize) -> usize {
+    required.max(limit.min(old.saturating_add((old / 4).min(8 << 20))))
+}
+
+struct Planner {
+    queue_stride: usize,
+    shapes: Buffer,
+    blocks: u32,
+    root_only: bool,
+}
+
 impl MetalDevice {
+    fn planned(
+        &self,
+        input: &DeviceLayout,
+        size: MetadataSize,
+        bodies: Buffer,
+        wire_len: usize,
+        old: Option<(MetalDecoder, Planner)>,
+    ) -> Result<(MetalDecoder, Planner)> {
+        let gpu = &self.0.device;
+        let nodes = input.nodes as usize;
+        let words = input.words as usize;
+        let (mut previous, mut shapes) = old
+            .map(|(decoder, planner)| (decoder.buffers.map(Some), Some(planner.shapes)))
+            .unwrap_or_default();
+        let reserve = |slot: &mut Option<Buffer>, mut bytes: usize, mode| {
+            if let Some(buffer) = slot.take() {
+                let capacity = buffer.length();
+                if capacity >= bytes {
+                    return Ok(buffer);
+                }
+                bytes = grown(capacity, bytes, gpu.maxBufferLength());
+            }
+            allocate(gpu, bytes, mode)
+        };
+        // A root or staged subtree owns at most one merge descriptor.
+        // All levels share one output length. At most 4 + 16 + 64
+        // runs need alignment per block.
+        // Rounding each run adds at most one tile and seven scratch bytes.
+        let tiles = input.tiles as usize;
+        let stride = if input.root_only {
+            tiles
+        } else {
+            tiles + nodes
+        };
+        let queue_bytes = (size.blocks + GRIDS * stride) * size_of::<Tile>();
+        let merge_bytes = nodes * size_of::<Merge>();
+        let scratch = if input.root_only {
+            0
+        } else {
+            input.len + 2 * nodes + 8 * (4 + 16 + 64) * size.blocks
+        };
+        let symbol_bytes = size.symbols + 256 + scratch;
+        let limit = gpu.maxBufferLength().min(u32::MAX as usize);
+        let scheduled = tiles >= 512
+            && self.0.simd_planning
+            && self.0.schedule.is_ok()
+            && queue_bytes.max(merge_bytes).max(symbol_bytes) <= limit;
+        let buffers = [
+            bodies,
+            reserve(
+                &mut previous[1],
+                if scheduled {
+                    symbol_bytes
+                } else {
+                    size.symbols
+                },
+                SHARED,
+            )?,
+            reserve(&mut previous[2], nodes * size_of::<Node>(), PRIVATE)?,
+            // No separate job index list. The parser uses slot 3 for the directory.
+            reserve(
+                &mut previous[3],
+                size.blocks * size_of::<PlanBlock>(),
+                SHARED,
+            )?,
+            reserve(
+                &mut previous[4],
+                if scheduled {
+                    queue_bytes
+                } else {
+                    size.blocks * size_of::<Tile>()
+                },
+                PRIVATE,
+            )?,
+            self.0.tables.clone(),
+            reserve(&mut previous[6], words * 4 + GUARD, PRIVATE)?,
+            reserve(&mut previous[7], words * 2, PRIVATE)?,
+            reserve(&mut previous[8], input.len + GUARD, SHARED)?,
+            reserve(&mut previous[9], GRID_BYTES * (1 + GRIDS), SHARED)?,
+            reserve(
+                &mut previous[10],
+                if scheduled { merge_bytes } else { 0 },
+                PRIVATE,
+            )?,
+        ];
+        let shapes = reserve(&mut shapes, size.shapes * size_of::<Node>(), SHARED)?;
+        let decoder = MetalDecoder {
+            device: self.clone(),
+            buffers,
+            jobs: nodes,
+            has_children: false,
+            queues: [[0; 4]; PASSES],
+            first: 0,
+            scratch: if scheduled { scratch } else { 0 },
+            len: input.len,
+            counts: [
+                input.nodes,
+                0, // Dense preparation over descriptors.
+                input.tiles,
+                wire_len as u32,
+                size.symbols as u32,
+                input.words,
+                input.len as u32,
+                input.words,
+            ],
+            reference: false,
+        };
+        let planner = Planner {
+            queue_stride: if scheduled { stride } else { 0 },
+            shapes,
+            blocks: size.blocks as u32,
+            root_only: input.root_only,
+        };
+        Ok((decoder, planner))
+    }
+
     /// Validate framing and stage the original payload. No host borrow survives.
     pub fn prepare(&self, view: BytesView<'_>) -> Result<MetalDecoder> {
         self.prepare_batch(&[view])
@@ -77,6 +211,9 @@ impl MetalDevice {
             first,
             scratch,
         } = dispatch;
+        // The indices match the shader buffer bindings. Shared storage
+        // carries host inputs and results. Expanded bitmaps and ranks
+        // stay private to the device. Slot 11 holds inline Counts.
         let buffers = [
             bodies,
             reserve(1, plan.symbols.len() + scratch, SHARED)?,
@@ -118,6 +255,161 @@ impl MetalDevice {
                 expanded as u32,
             ],
             reference: false,
+        })
+    }
+}
+
+/// Reusable GPU planner for serialized containers. Both the input and the
+/// validated output are Metal shared allocations. The workspace retains
+/// scratch buffers and grows only the slots that no longer fit.
+pub struct MetalWorkspace {
+    device: MetalDevice,
+    wire: Option<Buffer>,
+    len: usize,
+    layout: DeviceLayout,
+    cached: Option<(MetalDecoder, Planner)>,
+    selection: Selection,
+}
+
+impl MetalWorkspace {
+    /// Share the device's pipelines, queue and static entropy tables.
+    pub fn new(device: &MetalDevice) -> Self {
+        Self {
+            device: device.clone(),
+            wire: None,
+            len: 0,
+            layout: DeviceLayout::default(),
+            cached: None,
+            selection: Selection::Missing,
+        }
+    }
+
+    /// Fill this slice directly from the data source. Contents are unspecified
+    /// when reused. Taking the slice invalidates cached directory metadata.
+    pub fn input_mut(&mut self, len: usize) -> Result<&mut [u8]> {
+        if len > u32::MAX as usize - GUARD {
+            return Err(Error::LimitExceeded("Metal input too large".into()));
+        }
+        let capacity = self.wire.as_ref().map_or(0, |b| b.length());
+        if capacity < len + GUARD {
+            let gpu = &self.device.0.device;
+            self.wire = Some(allocate(
+                gpu,
+                grown(capacity, len + GUARD, gpu.maxBufferLength()),
+                SHARED,
+            )?);
+        }
+        self.selection = Selection::WholeInput;
+        self.len = len;
+        let wire = self.wire.as_ref().unwrap();
+        // SAFETY: Metal initializes new shared buffers to zero. All prior GPU
+        // use has completed. This exclusive borrow excludes a new submission.
+        Ok(unsafe { core::slice::from_raw_parts_mut(wire.contents().cast::<u8>().as_ptr(), len) })
+    }
+
+    // Only called while idle. These three SHARED bindings were allocated
+    // separately and no outstanding submission can read or write them.
+    fn write_layout(
+        layout: &mut DeviceLayout,
+        wire: &[u8],
+        containers: &[core::ops::Range<usize>],
+        (decoder, planner): &mut (MetalDecoder, Planner),
+    ) -> Result<(MetadataSize, bool)> {
+        fn slots<T>(buffer: &mut Buffer) -> &mut [core::mem::MaybeUninit<T>] {
+            let ptr = buffer
+                .contents()
+                .cast::<core::mem::MaybeUninit<T>>()
+                .as_ptr();
+            assert!(ptr.is_aligned());
+            // SAFETY: the idle workspace owns this shared buffer exclusively.
+            // Only whole records are exposed, without assuming initialized data.
+            unsafe { core::slice::from_raw_parts_mut(ptr, buffer.length() / size_of::<T>()) }
+        }
+        let [_, symbols, _, blocks, ..] = &mut decoder.buffers;
+        let blocks = slots::<PlanBlock>(blocks);
+        let shapes = slots::<Node>(&mut planner.shapes);
+        let symbols = slots::<u8>(symbols);
+        let size = layout.parse_into(wire, containers, blocks, shapes, symbols)?;
+        let fits = size.fits(MetadataSize {
+            blocks: blocks.len(),
+            shapes: shapes.len(),
+            symbols: symbols.len(),
+        });
+        Ok((size, fits))
+    }
+
+    /// Select complete serialized containers in output order. Gaps are allowed.
+    /// If preparation fails, retry with valid ranges or supply new input
+    /// before submitting. A failed selection never defaults to the full input.
+    pub fn prepare_batch(&mut self, containers: &[core::ops::Range<usize>]) -> Result<()> {
+        self.selection = Selection::Missing;
+        let wire = self
+            .wire
+            .as_ref()
+            .ok_or_else(|| Error::InvalidArgument("Metal workspace needs input".into()))?;
+        // SAFETY: input_mut reserved len + GUARD bytes and the writer's borrow ended.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(wire.contents().cast::<u8>().as_ptr(), self.len) };
+        // On a warm batch, write each record once directly at its binding.
+        // On growth, count even the records that did not fit, reserve all
+        // slots together and regenerate the metadata into the new storage.
+        let (size, fits) = if let Some(cached) = self.cached.as_mut() {
+            Self::write_layout(&mut self.layout, bytes, containers, cached)?
+        } else {
+            (
+                self.layout
+                    .parse_into(bytes, containers, &mut [], &mut [], &mut [])?,
+                false,
+            )
+        };
+        if self.layout.len != 0 {
+            // Growing the scratch suffix can replace the symbol allocation
+            // even when the alphabet itself fits. Rewrite on any such growth.
+            let old_symbols = self.cached.as_ref().map(|(d, _)| d.buffers[1].length());
+            let mut cached = self.device.planned(
+                &self.layout,
+                size,
+                wire.clone(),
+                self.len,
+                self.cached.take(),
+            )?;
+            if !fits || old_symbols != Some(cached.0.buffers[1].length()) {
+                let written = Self::write_layout(&mut self.layout, bytes, containers, &mut cached)?;
+                if written != (size, true) {
+                    return Err(Error::Backend("Inconsistent Metal plan size".into()));
+                }
+            }
+            self.cached = Some(cached);
+        }
+        self.selection = Selection::Prepared;
+        Ok(())
+    }
+
+    /// Decode the selected batch, defaulting to one container spanning the
+    /// entire input. The GPU writes directly to the returned shared memory.
+    /// Replays reuse metadata and repeat GPU planning and validation.
+    pub fn decode_shared(&mut self) -> Result<&[u8]> {
+        if self.selection.needs_preparation()? {
+            self.prepare_batch(core::slice::from_ref(&(0..self.len)))?;
+        }
+        if self.layout.len == 0 {
+            return Ok(&[]);
+        }
+        let (decoder, planner) = self.cached.as_ref().unwrap();
+        autoreleasepool(|_| {
+            let command = self.device.0.command()?;
+            decoder.record_serial(&command, 1, Some(planner))?;
+            command.commit();
+            command.waitUntilCompleted();
+            decoder.validate(&command)?;
+            // SAFETY: successful validation follows completion of all writes.
+            // The exclusive borrow prevents replacement or resubmission.
+            Ok(unsafe {
+                core::slice::from_raw_parts(
+                    decoder.buffers[8].contents().cast::<u8>().as_ptr(),
+                    decoder.len,
+                )
+            })
         })
     }
 }
@@ -196,7 +488,7 @@ impl MetalDecoder {
             .filter(|_| !self.reference)
             .map(|variants| &variants[usize::from(large)]);
         let Some((prep, walk)) = parallel else {
-            return self.record_scalar(command, repeats);
+            return self.record_serial(command, repeats, None);
         };
         // Only overlap independent queues in large batches.
         let concurrent = large;
@@ -262,17 +554,19 @@ impl MetalDecoder {
         Ok(())
     }
 
-    // The checked scalar kernels: one thread per bitmap, then one thread group per tile.
-    fn record_scalar(&self, command: &Command, repeats: u32) -> Result<()> {
+    // The scalar reference and device-planned decode both use a single
+    // list of tiles. SIMD stages share one serial encoder and its bindings.
+    fn record_serial(
+        &self,
+        command: &Command,
+        repeats: u32,
+        planner: Option<&Planner>,
+    ) -> Result<()> {
         let ctx = &self.device.0;
         // SAFETY: the previous submission is complete. Shared status is sticky
         // across timing repetitions so a later success can't hide an error.
         unsafe { self.buffers[9].contents().cast::<u32>().write(0) };
-        // One encoder per kernel dispatch. With shader validation on the Apple
-        // Paravirtual device, `decode` dispatched after `prepare` in the same
-        // encoder wrote no output and set no error. The SIMD kernels share one
-        // encoder on that device without this.
-        let dispatch = |pipeline: &Pipeline, groups: usize, threads: usize| -> Result<()> {
+        let bind = |plan: Option<&Planner>| {
             let encoder = command
                 .computeCommandEncoder()
                 .ok_or_else(|| Error::Backend("Metal compute encoder unavailable".into()))?;
@@ -289,22 +583,112 @@ impl MetalDecoder {
                     11,
                 )
             };
+            if let Some(plan) = plan {
+                // SAFETY: slot 12 holds the checked templates through completion.
+                unsafe { encoder.setBuffer_offset_atIndex(Some(&plan.shapes), 0, 12) };
+            }
+            // SAFETY: Metal copies the count during encoding. Zero selects
+            // the explicit tiles used by a host-planned scalar decoder.
+            let blocks = planner.map_or(0, |plan| plan.blocks);
+            unsafe { encoder.setBytes_length_atIndex(NonNull::from(&blocks).cast(), 4, 15) };
+            Ok::<_, Error>(encoder)
+        };
+        let dispatch = |encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+                        pipeline: &Pipeline,
+                        groups: usize,
+                        threads: usize| {
             encoder.setComputePipelineState(pipeline);
             encoder.dispatchThreadgroups_threadsPerThreadgroup(grid(groups), grid(threads));
-            encoder.endEncoding();
-            Ok(())
         };
+        if let Some(plan) = planner {
+            let count = plan.blocks as usize;
+            let simd = |pipeline: &Pipeline| {
+                ctx.simd_planning
+                    && pipeline.threadExecutionWidth() == 32
+                    && pipeline.maxTotalThreadsPerThreadgroup() >= 32
+            };
+            let walk = ctx.planned_walk.as_ref().ok().filter(|p| simd(p));
+            let parallel = ctx.simd.as_ref().ok().zip(walk);
+            let fused = ctx
+                .plan_prepare
+                .as_ref()
+                .ok()
+                .filter(|p| parallel.is_some() && plan.root_only && simd(p));
+            // Resolve the fallback before opening an encoder. Pipeline
+            // creation failures must not disable host-planned decoding.
+            let grouped = fused.or_else(|| ctx.planner.as_ref().ok().filter(|p| simd(p)));
+            let (parser, groups, width) = if let Some(grouped) = grouped {
+                (grouped, count, 32)
+            } else {
+                let serial = ctx.serial_planner.as_ref().map_err(Clone::clone)?;
+                let width = serial.threadExecutionWidth();
+                (serial, count.div_ceil(width), width)
+            };
+            let encoder = bind(Some(plan))?;
+            let scheduler = ctx
+                .schedule
+                .as_ref()
+                .ok()
+                .filter(|_| plan.queue_stride != 0);
+            let queued = scheduler.is_some() && parallel.is_some();
+            let paired = queued && self.counts[2] as usize >= PACKED_TILES && fused.is_none();
+            if queued {
+                let mut grids = [[0u32, 1, 1, 0]; GRIDS + 1];
+                grids[0] = [0, plan.queue_stride as u32, 0, 0];
+                upload(&self.buffers[9], &grids);
+            }
+            dispatch(&encoder, parser, groups, width);
+            if let Some((variants, walk)) = parallel {
+                if fused.is_none() {
+                    dispatch(&encoder, &variants[usize::from(paired)].0, self.jobs, 32);
+                }
+                if let Some(schedule) = scheduler {
+                    let width = schedule.threadExecutionWidth();
+                    dispatch(&encoder, schedule, count.max(256).div_ceil(width), width);
+                    let pipelines = &variants[usize::from(paired)].1;
+                    for (pipeline, offset, grid_offset) in indirect_grids(
+                        count,
+                        self.counts[2] as usize,
+                        plan.queue_stride,
+                        plan.root_only,
+                    ) {
+                        encoder.setComputePipelineState(&pipelines[pipeline]);
+                        // SAFETY: schedule_blocks appends disjoint runs within each
+                        // queue's capacity. A serial encoder orders the GPU writes
+                        // to the grid, tile records and any temporary symbols.
+                        unsafe {
+                            encoder.setBufferOffset_atIndex(offset, 4);
+                            encoder.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+                                &self.buffers[9], grid_offset, grid(WIDTHS[pipeline]));
+                        }
+                    }
+                } else {
+                    dispatch(&encoder, walk, self.counts[2] as usize * 4, 32);
+                }
+                encoder.endEncoding();
+                return Ok(());
+            }
+            encoder.endEncoding();
+        }
+        // Keep scalar stages separate. With shader validation on the Apple
+        // Paravirtual device, scalar decode following prepare in one encoder
+        // wrote no output and set no error.
         let width = ctx.prepare.threadExecutionWidth();
         for _ in 0..repeats {
             if self.jobs != 0 {
-                dispatch(&ctx.prepare, self.jobs.div_ceil(width), width)?;
+                let encoder = bind(None)?;
+                dispatch(&encoder, &ctx.prepare, self.jobs.div_ceil(width), width);
+                encoder.endEncoding();
             }
             if self.counts[2] != 0 {
+                let encoder = bind(None)?;
                 dispatch(
+                    &encoder,
                     &ctx.decode,
                     self.counts[2] as usize,
                     ctx.decode.threadExecutionWidth(),
-                )?;
+                );
+                encoder.endEncoding();
             }
         }
         Ok(())
@@ -337,7 +721,7 @@ impl MetalDecoder {
         // SAFETY: synchronized by waitUntilCompleted or the encode caller's contract.
         if unsafe { self.buffers[9].contents().cast::<u32>().read() } != 0 {
             return Err(Error::InvalidData(
-                "Invalid bitmap, rank population or rANS stream".into(),
+                "Invalid framing, bitmap, rank population or rANS stream".into(),
             ));
         }
         Ok(())
@@ -416,6 +800,21 @@ impl MetalDecoder {
 mod tests {
     use super::*;
     use pivco::{EncodedBytes, advanced::ByteOptions};
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn device_plan_scalar_fallback() -> Result<()> {
+        let mut device = MetalDevice::system_default()?.unwrap();
+        let context = alloc::rc::Rc::get_mut(&mut device.0).unwrap();
+        context.simd_planning = false;
+        let data: alloc::vec::Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
+        let encoded = EncodedBytes::encode_with_options(&data, ByteOptions::pha())?;
+        let wire = encoded.to_bytes()?;
+        let mut workspace = MetalWorkspace::new(&device);
+        workspace.input_mut(wire.len())?.copy_from_slice(&wire);
+        assert_eq!(workspace.decode_shared()?, data);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a Metal device"]
