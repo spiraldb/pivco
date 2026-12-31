@@ -232,15 +232,36 @@ impl<'a> BytesView<'a> {
         for tree in view.trees() {
             trees.push(PivcoTree::from_bytes(tree)?);
         }
-        let trees: &'a [PivcoTree] = trees;
-        Ok(Self {
+        Ok(Self::from_container(&view, trees))
+    }
+
+    // Only used inside the GPU planner. Decode-only trees omit the reverse
+    // symbol map and encoder flags and must not escape as public views.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn parse_for_gpu(
+        container: &'a [u8],
+        trees: &'a mut Vec<PivcoTree>,
+    ) -> Result<Self> {
+        let view = ContainerView::parse(container, &mut ())?;
+        if trees.len() < view.num_trees {
+            trees.resize_with(view.num_trees, || PivcoTree::single_symbol(0));
+        }
+        let active = &mut trees[..view.num_trees];
+        for (tree, bytes) in active.iter_mut().zip(view.trees()) {
+            tree.parse_for_decode_into(bytes)?;
+        }
+        Ok(Self::from_container(&view, active))
+    }
+
+    fn from_container(view: &ContainerView<'a>, trees: &'a [PivcoTree]) -> Self {
+        Self {
             len: view.len,
             trees,
             block_trees: view.block_trees,
             offsets: view.offsets,
             headers: view.headers,
             bodies: view.bodies,
-        })
+        }
     }
 
     /// Total uncompressed byte length.
@@ -346,6 +367,17 @@ impl<'a> BytesView<'a> {
     #[must_use]
     pub fn block_is_raw(&self, block_idx: usize) -> bool {
         (body_entry(self.offsets, block_idx + 1) & RAW_BLOCK_BIT) != 0
+    }
+
+    /// Offset into the original node headers, including for a sliced view.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn block_header_offset(&self, block_idx: usize) -> u32 {
+        le_u32_at(self.offsets, 2 * block_idx)
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn block_tree_index(&self, block_idx: usize) -> usize {
+        block_tree_index(self.block_trees, block_idx)
     }
 
     /// Offset into the original body buffer, including for a sliced view.
