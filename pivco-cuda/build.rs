@@ -10,6 +10,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
     println!("cargo:rerun-if-env-changed=PIVCO_CUDA_ARCH");
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../gpu-support/plan.h");
     let cuda = PathBuf::from(env::var_os("CUDA_HOME").unwrap_or_else(|| "/usr/local/cuda".into()));
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let arch = env::var("PIVCO_CUDA_ARCH").unwrap_or_else(|_| "native".into());

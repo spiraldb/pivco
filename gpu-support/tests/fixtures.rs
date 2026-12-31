@@ -18,7 +18,7 @@ pub fn deep_tree() -> PivcoTree {
 
 // Keep both versions alive so a backend can restage the same decoder after an error.
 pub fn corrupt_bitmaps(
-    check: impl Fn(BytesView<'_>, BytesView<'_>, &[u8]) -> Result<()>,
+    mut check: impl FnMut(BytesView<'_>, BytesView<'_>, &[u8]) -> Result<()>,
 ) -> Result<()> {
     for (stride, phase, opts, kind) in [
         (1000, 1, ByteOptions::op_pha(), 17),

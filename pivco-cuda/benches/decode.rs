@@ -3,12 +3,36 @@
 
 #[path = "../../gpu-support/benches/mod.rs"]
 mod bench;
+#[cfg(not(codspeed_build))]
+#[path = "../../gpu-support/benches/planning.rs"]
+mod planning;
 
 use bench::{Path, REPEATS};
 use pivco_cuda::{CudaDecoder, Kernel};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (name, input, encoded) = bench::load("PIVCO_CUDA_INPUT")?;
+    #[cfg(not(codspeed_build))]
+    if std::env::var_os("PIVCO_GPU_PLANNING").is_some() {
+        let mut shared = pivco_cuda::CudaWorkspace::new()?;
+        let wire = encoded.to_bytes()?;
+        shared.input_mut(wire.len())?.copy_from_slice(&wire);
+        return planning::run(
+            &input,
+            &encoded,
+            |out| CudaDecoder::new(encoded.as_view())?.decode_into(out, Kernel::Specialized),
+            |refresh| {
+                let start = std::time::Instant::now();
+                if refresh {
+                    shared.prepare_batch(std::slice::from_ref(&(0..wire.len())))?;
+                }
+                let result = shared.decode_shared()?;
+                let elapsed = start.elapsed();
+                assert_eq!(result, input);
+                Ok(elapsed)
+            },
+        );
+    }
     let mut decoder = CudaDecoder::new(encoded.as_view())?;
     let mut output = vec![0; input.len()];
     let mut paths = [

@@ -259,14 +259,9 @@ __device__ __forceinline__ unsigned subtree(uint4* dst, uint4* tmp, unsigned ref
 }
 
 template <bool SINGLE, unsigned D, bool LITERAL = false>
-__device__ __forceinline__ void merge(const uint4* nodes, const Tile* tiles, const uint8_t* wire,
+__device__ __forceinline__ void merge_validated(const uint4* nodes, Tile t, const uint8_t* wire,
                                       const uint8_t* symbols, const uint64_t* ranks, uint8_t* out,
                                       uint32_t* error, const Node* full) {
-    // Preparation validates populations before they become shared offsets.
-    if (__syncthreads_or(cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(
-                             cuda::memory_order_relaxed) != 0))
-        return;
-    const Tile t = tiles[blockIdx.x];
     const auto root = __ldg(nodes + t.root);
     extern __shared__ uint4 data[];
     unsigned off;
@@ -323,6 +318,18 @@ __device__ __forceinline__ void merge(const uint4* nodes, const Tile* tiles, con
         reinterpret_cast<uint2*>(out + t.out)[i / 8] =
             gather(i, right_before(entry, i), unsigned(entry) >> (i & 31));
     }
+}
+
+template <bool SINGLE, unsigned D, bool LITERAL = false>
+__device__ __forceinline__ void merge(const uint4* nodes, const Tile* tiles, const uint8_t* wire,
+                                      const uint8_t* symbols, const uint64_t* ranks, uint8_t* out,
+                                      uint32_t* error, const Node* full) {
+    // Preparation validates populations before they become shared offsets.
+    if (__syncthreads_or(cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(
+                             cuda::memory_order_relaxed) != 0))
+        return;
+    merge_validated<SINGLE, D, LITERAL>(nodes, tiles[blockIdx.x], wire, symbols, ranks, out,
+                                           error, full);
 }
 
 template <bool SINGLE, unsigned D = 1>

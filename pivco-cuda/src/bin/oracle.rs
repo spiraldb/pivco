@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 //! Actual-stream byte oracle with cached host framing and resident CUDA graph timing.
-//! Usage: oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [ROUNDS] [REPEATS] [--sweep] [--paired]
+//! `oracle INPUT NEW_RUN_DIR [ph|pha|mixed] [ROUNDS] [REPEATS] [--sweep] [--paired]`
 use pivco_cuda::candidates;
 use pivco_cuda::{CudaDecoder, Kernel};
 use serde_json::{Value, json};

@@ -5,6 +5,7 @@
 #include <cuda/atomic>
 
 #include <cstdint>
+#include <cstring>
 #include <algorithm>
 #include <new>
 #include <memory>
@@ -24,6 +25,10 @@ __device__ uint32_t u32le(const uint8_t* p) {
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 }
 __device__ void fail(uint32_t* error) { atomicExch(error, 1u); }
+
+constexpr unsigned BITMAP_WARPS = 4;
+__host__ __device__ static uint4 native_node(const Node& node);
+#include "../../gpu-support/plan.h"
 
 template<unsigned THREADS>
 __device__ __forceinline__ unsigned block_exclusive_sum(unsigned count) {
@@ -138,7 +143,6 @@ struct RansInput {
     }
 };
 
-constexpr unsigned BITMAP_WARPS = 4;
 constexpr unsigned BITMAP_BUCKETS = 4 * 16 + 1;
 
 // Each warp owns a separate table. This also works for small, unsorted batches.
@@ -157,30 +161,9 @@ __device__ __forceinline__ const uint32_t* cache_table(const uint32_t* table, un
 // are a ballot + popcount, exactly matching the wire's 32 interleaved rANS states.
 enum class TableCache { None, Warp, Block };
 template<TableCache CACHE>
-__global__ void prepare(const Node* nodes, const uint32_t* jobs, uint32_t njobs,
-                        const uint8_t* wire, const uint32_t* tables,
-                        uint64_t* packed_ranks, uint32_t* error) {
-    const uint32_t job = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
-    // The first job of each block is real. Padding warps participate
-    // in loading the table before they exit at the block barrier.
-    __shared__ __align__(16) uint32_t shared_table[CACHE == TableCache::Block ? 2048 : 1];
-    if constexpr (CACHE == TableCache::Block) {
-        const uint32_t kind = nodes[jobs[blockIdx.x * (blockDim.x / 32)]].kind;
-        if (kind >= 32) {
-            const uint32_t cached = kind & 15;
-            auto* tile = reinterpret_cast<uint4*>(shared_table);
-            const auto* src = reinterpret_cast<const uint4*>(tables + cached * 2048);
-            #pragma unroll
-            for (unsigned i = threadIdx.x; i < 512; i += BITMAP_WARPS * 32) tile[i] = src[i];
-        }
-        __syncthreads();
-    }
-    if (job >= njobs) return;
-    if constexpr (CACHE == TableCache::Block) {
-        if (jobs[job] == FULL) return;
-    }
-    const uint32_t lane = threadIdx.x & 31;
-    const Node node = nodes[jobs[job]];
+__device__ __forceinline__ void prepare_node(Node node, uint lane,
+        const uint8_t* wire, const uint32_t* tables, uint64_t* packed_ranks,
+        uint32_t* error, uint32_t* shared_table) {
     const uint8_t* src = wire + node.src;
     __shared__ uint32_t temporary[BITMAP_WARPS * 1024];
     uint32_t* dst = temporary + (threadIdx.x / 32) * 1024;
@@ -245,6 +228,55 @@ __global__ void prepare(const Node* nodes, const uint32_t* jobs, uint32_t njobs,
     }
     if (lane == 0 && node.expected_right != FULL && carry != node.expected_right) fail(error);
 }
+
+template<TableCache CACHE, bool dense = false>
+__global__ void prepare(const Node* nodes, const uint32_t* jobs, uint32_t njobs,
+                        const uint8_t* wire, const uint32_t* tables,
+                        uint64_t* packed_ranks, uint32_t* error) {
+    const uint32_t job = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    // The first job of each block is real. Padding warps participate
+    // in loading the table before they exit at the block barrier.
+    __shared__ __align__(16) uint32_t shared_table[CACHE == TableCache::Block ? 2048 : 1];
+    if constexpr (CACHE == TableCache::Block) {
+        const uint32_t kind = nodes[jobs[blockIdx.x * (blockDim.x / 32)]].kind;
+        if (kind >= 32) {
+            const uint32_t cached = kind & 15;
+            auto* tile = reinterpret_cast<uint4*>(shared_table);
+            const auto* src = reinterpret_cast<const uint4*>(tables + cached * 2048);
+            #pragma unroll
+            for (unsigned i = threadIdx.x; i < 512; i += BITMAP_WARPS * 32) tile[i] = src[i];
+        }
+        __syncthreads();
+    }
+    if (job >= njobs) return;
+    const uint32_t index = dense ? job : jobs[job];
+    if constexpr (dense) {
+        if (nodes[index].rank == FULL) return;
+    } else if constexpr (CACHE == TableCache::Block) {
+        if (index == FULL) return;
+    }
+    const uint32_t lane = threadIdx.x & 31;
+    const Node node = nodes[index];
+    prepare_node<CACHE>(node, lane, wire, tables, packed_ranks, error, shared_table);
+}
+
+// One warp owns a block with at most one split. The root is the only
+// possible bitmap job, so preparation need not wait for another warp.
+__global__ void plan_prepare(const uint8_t* wire, Node* nodes, Tile* runs,
+        uint* error, const uint* shapes, const PlanRun* plans, uint run_count,
+        uint count, const uint* tables, uint64_t* ranks, uint4* compact) {
+    const uint i = blockIdx.x * BITMAP_WARPS + threadIdx.x / 32;
+    if (i >= count) return;
+    const uint lane = threadIdx.x % 32;
+    const PlanBlock b = expand_block(wire, plans, run_count, count, i);
+    if (!__all_sync(FULL, lane || plan_block(b, wire, shapes, nodes, runs + i))) {
+        if (!lane) fail(error);
+        return;
+    }
+    compact_block(b, nodes, compact, lane);
+    if (nodes[b.base].rank != FULL)
+        prepare_node<TableCache::Warp>(nodes[b.base], lane, wire, tables, ranks, error, nullptr);
+}
 __device__ __forceinline__ bool step(const Node* nodes, const uint8_t* wire,
                                    const uint8_t* symbols, const uint64_t* ranks, uint32_t& ref,
                                    uint32_t& pos, uint8_t& value, uint32_t* error) {
@@ -296,7 +328,8 @@ __device__ __forceinline__ bool step(const Node* nodes, const uint8_t* wire,
 
 
 __global__ void decode(const Node* nodes, const Tile* tiles, const uint8_t* wire,
-                       const uint8_t* symbols, const uint64_t* ranks, uint8_t* out, uint32_t* error) {
+                       const uint8_t* symbols, const uint64_t* ranks, uint8_t* out,
+                       uint32_t* error) {
     if (cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(cuda::memory_order_relaxed)) return;
     const Tile tile = tiles[blockIdx.x];
     for (unsigned i = threadIdx.x; i < tile.n; i += blockDim.x) {
@@ -307,9 +340,15 @@ __global__ void decode(const Node* nodes, const Tile* tiles, const uint8_t* wire
     }
 }
 
+// ---- Stage 2, specialized: building blocks -----------------------------------------------
+
+// The specialized kernels read a 16-byte form of each Node, built by either planner:
+//   x = rank offset (splits) or wire offset, y/z = children (or alphabet offset and the end
+//   of the vertical tiles), w = n | kind << 16, with kind folded to 0 fill, 1 raw symbol
+//   pair, 16 any other split, 9 raw block, or the flat depth (plus 128 if vertical).
 // Native plans use one aligned load per node. Keep the population in the
 // descriptor so a bad rank can never index a neighboring node's data.
-static uint4 native_node(const Node& node) {
+__host__ __device__ static uint4 native_node(const Node& node) {
     const uint32_t kind = node.kind;
     if (kind == 16 && (node.left & node.right & LEAF))
         return make_uint4(node.src, node.left, node.right, node.n | (1u << 16));
@@ -520,7 +559,7 @@ __device__ void unpack_root(const uint4 root, const Tile tile, const uint8_t* wi
             }
             case 1: {
                 // The last two-byte load may read into the zero guard.
-                const uint32_t bits = u16le(wire + root.x + i / 8);
+                const uint32_t bits = u16le(wire + root.x + (tile.pos + i) / 8);
                 const uint32_t left = uint8_t(root.y) * 0x01010101u;
                 const uint32_t right = uint8_t(root.z) * 0x01010101u;
                 v = make_uint4(expand_binary4(bits & 15, left, right),
@@ -672,12 +711,8 @@ __device__ __forceinline__ uint8_t walk(const uint4* nodes, unsigned ref, unsign
 #include "groups.cuh"
 #include "head.cuh"
 
-__global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
-                              const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
-                              const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
-                              uint32_t* error) {
-    const Tile tile = tiles[blockIdx.x];
-    if (cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(cuda::memory_order_relaxed)) return;
+__device__ __forceinline__ void native_tile(const uint4* nodes, Tile tile, const uint8_t* wire,
+        const uint8_t* symbols, const uint64_t* ranks, uint8_t* out, uint32_t* error) {
     // Full aligned literal and raw windows need neither node loads nor traversal.
     if (tile.n == DIRECT16) {
         const unsigned fill = uint8_t(tile.root) * 0x01010101u;
@@ -699,9 +734,8 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
             const uint8_t* src = wire + root.x + tile.pos;
             uint8_t* dst = out + tile.out;
             if (((root.x | tile.pos | tile.out | tile.n) & 3) == 0) {
-                if (threadIdx.x * 4 < tile.n)
-                    reinterpret_cast<uint32_t*>(dst)[threadIdx.x] =
-                        reinterpret_cast<const uint32_t*>(src)[threadIdx.x];
+                for (unsigned i = threadIdx.x; i < tile.n / 4; i += blockDim.x)
+                    reinterpret_cast<uint32_t*>(dst)[i] = reinterpret_cast<const uint32_t*>(src)[i];
             } else {
                 for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) dst[i] = src[i];
             }
@@ -728,6 +762,43 @@ __global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __res
     for (uint32_t i = threadIdx.x; i < tile.n; i += blockDim.x) {
         out[tile.out + i] = walk(nodes, tile.root, tile.pos + i, wire, symbols, ranks, error);
     }
+}
+
+__global__ void decode_native(const uint4* __restrict__ nodes, const Tile* __restrict__ tiles,
+                              const uint8_t* __restrict__ wire, const uint8_t* __restrict__ symbols,
+                              const uint64_t* __restrict__ ranks, uint8_t* __restrict__ out,
+                              uint32_t* error) {
+    const Tile tile = tiles[blockIdx.x];
+    if (cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(*error).load(cuda::memory_order_relaxed)) return;
+    native_tile(nodes, tile, wire, symbols, ranks, out, error);
+}
+
+// The directory gives the grid size before launch. Keep one CTA per
+// run for large batches, and more independent tiles on short inputs.
+// Never read a run before all its bitmap populations have been checked.
+template<bool Whole, bool Single>
+__global__ void decode_planned(const uint4* nodes, const Tile* runs, uint count,
+        const uint8_t* wire, const uint8_t* symbols, const uint64_t* ranks,
+        uint8_t* out, uint* error, uint* report) {
+    const bool failed = cuda::atomic_ref<uint, cuda::thread_scope_device>(*error)
+        .load(cuda::memory_order_relaxed) != 0;
+    if (Whole ? __syncthreads_or(failed) : failed) {
+        if (!blockIdx.x && !threadIdx.x) fail(report);
+        return;
+    }
+    Tile tile = Whole ? runs[blockIdx.x] : planned_tile(runs, count, blockIdx.x);
+    if constexpr (Whole) {
+        tile.pos = 0;
+        if (!(tile.root & LEAF) && !((tile.out | tile.n) & 7)) {
+            const auto root = nodes[tile.root];
+            if ((root.w >> 16) == 16 && !(root.y & root.z & LEAF)) {
+                groups::merge_validated<Single, Single ? 1 : 4>(
+                    nodes, tile, wire, symbols, ranks, out, report, nullptr);
+                return;
+            }
+        }
+    }
+    native_tile(nodes, tile, wire, symbols, ranks, out, report);
 }
 
 constexpr uint32_t SMALL_BATCH = 2048;
@@ -1171,6 +1242,214 @@ static int download(Context* ctx, uint8_t* out) {
     return 0;
 }
 
+// Opt in once per workspace. GPUs with less shared memory keep the
+// compact per-tile kernel, including its packed root unpackers.
+static int enable_merges(bool& enabled) {
+    int device, limit;
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    enabled = limit >= int(groups::DEEP_BYTES);
+    if (enabled) {
+        auto kernel = decode_planned<true, false>;
+        CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                   groups::DEEP_BYTES));
+    }
+    return 0;
+}
+
+// Keep modest headroom on growth for slightly varying batch sizes.
+// Cap the extra budget per allocation, especially for pinned host memory.
+static size_t grown(size_t capacity, size_t required) {
+    return std::max(required, capacity + std::min(capacity / 4, size_t(8) << 20));
+}
+
+// Mapped memory is the actual source and destination of the kernels. The
+// host and device aliases need not have the same virtual address.
+struct Mapped {
+    uint8_t *host = nullptr, *gpu = nullptr;
+    size_t capacity = 0;
+    ~Mapped() { if (host) cudaFreeHost(host); }
+
+    int reserve(size_t bytes) {
+        if (bytes <= capacity) return 0;
+        bytes = grown(capacity, bytes);
+        uint8_t *ptr = nullptr, *alias = nullptr;
+        CHECK(cudaHostAlloc(&ptr, bytes, cudaHostAllocMapped));
+        auto status = cudaHostGetDevicePointer(&alias, ptr, 0);
+        if (status != cudaSuccess) {
+            cudaFreeHost(ptr);
+            return int(status);
+        }
+        if (host) cudaFreeHost(host);
+        host = ptr;
+        gpu = alias;
+        capacity = bytes;
+        return 0;
+    }
+};
+
+// Mirror the Rust element counts and typed views of a single pinned allocation.
+struct MetadataSize { size_t runs, shapes, symbols; };
+struct Metadata {
+    PlanRun* plans;
+    uint* shapes;
+    uint8_t* symbols;
+};
+
+static Metadata bind_metadata(uint8_t* base, MetadataSize cap) {
+    auto* plans = reinterpret_cast<PlanRun*>(base);
+    auto* shapes = reinterpret_cast<uint*>(plans + cap.runs);
+    return {plans, shapes, reinterpret_cast<uint8_t*>(shapes + cap.shapes)};
+}
+
+struct Workspace {
+    Mapped input, output, metadata;
+    Metadata bindings{};
+    bool reset_error = true;
+    bool merges = false;
+    cudaStream_t stream = nullptr;
+    cudaEvent_t done = nullptr;
+    uint* tables = nullptr;
+    uint8_t* arena = nullptr;
+    size_t capacity = 0;
+    ~Workspace() {
+        // A caller may drop its workspace without collecting the output.
+        // Finish GPU reads before releasing the mapped allocations.
+        if (stream) {
+            cudaStreamSynchronize(stream);
+            cudaStreamDestroy(stream);
+        }
+        if (done) cudaEventDestroy(done);
+        cudaFree(tables);
+        cudaFree(arena);
+    }
+};
+
+extern "C" int pivco_workspace_create(Workspace** result, const uint* tables) {
+    auto* w = new (std::nothrow) Workspace;
+    if (!w) return int(cudaErrorMemoryAllocation);
+    *result = w;
+    CHECK(cudaStreamCreateWithFlags(&w->stream, cudaStreamNonBlocking));
+    CHECK(cudaEventCreateWithFlags(&w->done, cudaEventDisableTiming | cudaEventBlockingSync));
+    CHECK(enable_merges(w->merges));
+    CHECK(allocate(w->tables, 16 * 2048));
+    // The source is static. Stream ordering covers the first decode.
+    return int(cudaMemcpyAsync(w->tables, tables, 16 * 2048 * sizeof(uint),
+                               cudaMemcpyHostToDevice, w->stream));
+}
+
+extern "C" void pivco_workspace_destroy(Workspace* w) { delete w; }
+
+extern "C" int pivco_workspace_input(Workspace* w, size_t len, uint8_t** data) {
+    // The final 16-symbol window rounds its last load to a 4-byte
+    // boundary. Containers can start at any byte in a mapped batch.
+    if (len + 20 > w->input.capacity) {
+        CHECK(w->input.reserve(len + 20));
+        // Rust exposes an initialized slice. Only clear a new allocation.
+        std::memset(w->input.host, 0, w->input.capacity);
+    }
+    *data = w->input.host;
+    return 0;
+}
+
+// Rust writes metadata directly through the host alias. The GPU uses the
+// same offsets through the device alias, including on discrete devices.
+extern "C" int pivco_workspace_metadata(Workspace* w, MetadataSize cap, Metadata* host) {
+    static_assert(sizeof(size_t) == 8);
+    const size_t bytes = cap.runs * sizeof(PlanRun) + cap.shapes * sizeof(uint) + cap.symbols;
+    CHECK(w->metadata.reserve(bytes));
+    *host = bind_metadata(w->metadata.host, cap);
+    w->bindings = bind_metadata(w->metadata.gpu, cap);
+    return 0;
+}
+
+extern "C" int pivco_workspace_reserve(Workspace* w, uint count, uint nodes, uint words, size_t len) {
+    const size_t bytes = 16 + nodes * sizeof(uint4) + words * sizeof(uint64_t) + count * sizeof(Tile)
+        + nodes * sizeof(Node);
+    if (bytes > w->capacity) {
+        uint8_t* arena = nullptr;
+        const size_t capacity = grown(w->capacity, bytes);
+        CHECK(allocate(arena, capacity));
+        cudaFree(w->arena);
+        w->arena = arena;
+        w->capacity = capacity;
+        w->reset_error = true;
+    }
+    return w->output.reserve(len + 128);
+}
+
+extern "C" int pivco_workspace_submit(Workspace* w, uint count, uint run_count, uint nodes, uint tiles,
+        uint words, bool root_only) {
+    auto* compact = reinterpret_cast<uint4*>(w->arena + 16);
+    auto* ranks = reinterpret_cast<uint64_t*>(compact + nodes);
+    auto* runs = reinterpret_cast<Tile*>(ranks + words);
+    auto* descriptors = reinterpret_cast<Node*>(runs + count);
+    // The first output cache line holds a mapped, failure-only report.
+    // The host reads it only after the event establishes completion.
+    auto* error = reinterpret_cast<uint*>(w->arena);
+    auto* report = reinterpret_cast<uint*>(w->output.gpu);
+    *reinterpret_cast<uint*>(w->output.host) = 0;
+    const auto stream = w->stream;
+    auto submit = [&]() -> int {
+        if (w->reset_error) CHECK(cudaMemsetAsync(error, 0, sizeof(uint), stream));
+        const auto& [plans, shapes, symbols] = w->bindings;
+        const auto* wire = w->input.gpu;
+        const auto* tables = w->tables;
+        auto* out = w->output.gpu + 128;
+        constexpr unsigned threads = BITMAP_WARPS * 32;
+        const unsigned grid = (count - 1) / BITMAP_WARPS + 1;
+        if (root_only) {
+            plan_prepare<<<grid, threads, 0, stream>>>(wire, descriptors, runs, error,
+                shapes, plans, run_count, count, tables, ranks, compact);
+        } else {
+            plan_blocks<<<grid, threads, 0, stream>>>(wire, descriptors, runs,
+                error, shapes, plans, run_count, count, compact);
+            CHECK(cudaGetLastError());
+            prepare<TableCache::None, true><<<(nodes + BITMAP_WARPS - 1) / BITMAP_WARPS, threads, 0, stream>>>(
+                descriptors, nullptr, nodes, wire, tables, ranks, error);
+        }
+        CHECK(cudaGetLastError());
+        if (w->merges && tiles >= 4096) {
+            auto kernel = root_only ? decode_planned<true, true> : decode_planned<true, false>;
+            const unsigned bytes = root_only ? groups::LEVEL * sizeof(uint4) : groups::DEEP_BYTES;
+            kernel<<<count, groups::DEEP_THREADS, bytes, stream>>>(
+                compact, runs, count, wire, symbols, ranks, out, error, report);
+        } else {
+            decode_planned<false, false><<<tiles, 256, 0, stream>>>(
+                compact, runs, count, wire, symbols, ranks, out, error, report);
+        }
+        CHECK(cudaGetLastError());
+        return int(cudaEventRecord(w->done, stream));
+    };
+    const int status = submit();
+    w->reset_error = true;
+    if (status) {
+        // Do not release host borrows with earlier launches still in flight.
+        cudaStreamSynchronize(stream);
+    }
+    return status;
+}
+
+extern "C" int pivco_workspace_ready(Workspace* w, bool* ready) {
+    const auto status = cudaEventQuery(w->done);
+    *ready = status == cudaSuccess;
+    return status == cudaErrorNotReady ? 0 : int(status);
+}
+
+extern "C" int pivco_workspace_finish(Workspace* w, bool wait, const uint8_t** result) {
+    // Rust skips synchronization only after a successful query of this event.
+    const auto status = wait ? cudaEventSynchronize(w->done) : cudaSuccess;
+    if (status != cudaSuccess) {
+        cudaStreamSynchronize(w->stream);
+        return int(status);
+    }
+    if (*reinterpret_cast<const uint*>(w->output.host)) return -1;
+    // A successful traversal implies the device flag is still clear.
+    w->reset_error = false;
+    *result = w->output.host + 128;
+    return 0;
+}
+
 // A captured batch borrows all decoder contexts. Fork from one stream and
 // join every branch before ending capture. Each column owns its workspace.
 struct Batch {
@@ -1283,6 +1562,6 @@ extern "C" int pivco_cuda_uuid(uint8_t* uuid) {
 
 extern "C" void pivco_cuda_destroy(Context* ctx) { delete ctx; }
 extern "C" const char* pivco_cuda_error(int status) {
-    return status == -1 ? "corrupt PIVCO bitmap (population, sparse indices, or rANS state/words)"
+    return status == -1 ? "corrupt PIVCO framing, bitmap population, sparse indices or rANS stream"
                         : cudaGetErrorString(cudaError_t(status));
 }
