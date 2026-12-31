@@ -423,7 +423,9 @@ starting random choices. Timing feedback can change a run even with a fixed seed
   `(C,(A,(D,B)))` in one trial. All intermediate edits can be worse.
 * **Screen.** Use the sample's encoded size and modeled decode time.
   The driver considers both absolute scores and changes relative to a measured parent.
-  Independent restarts use the smallest measured tree as their reference.
+  Only the block data scales with the sample fraction. The aligned tree
+  record is charged once. Independent restarts use the smallest measured
+  tree as their reference.
 * **Prune.** Cycle through estimated column size, estimated latency under
   Fast's byte limit, sample size, estimated latency under Exact's limit,
   sample latency and a shuffled choice favoring multi-node jumps. That sixth

@@ -46,6 +46,17 @@ class Regions(unittest.TestCase):
 
 
 class Pruning(unittest.TestCase):
+    def test_sample_scale_only_applies_to_block_data(self):
+        flat = n.packed(b"abcd").hex()
+        split = n.encode((n.packed(b"ab"), n.packed(b"cd"))).hex()
+        pool = {flat: dict(tree=flat, names=["fast", "exact"], bytes=100, screen_ns=1)}
+        # The split tree occupies four more aligned bytes and saves one per sample.
+        scores = {flat: (50, 0), split: (53, 0)}
+        draws = {split: dict(parent=flat, op="expand")}
+        picked = wide.shortlist(draws, scores, pool, 10, 1, random.Random(0))
+        self.assertEqual(picked[split]["size"], 94)
+        self.assertEqual(picked[split]["latency"], 1)
+
     def test_model_cannot_exclude_every_badly_ranked_jump(self):
         pool = {
             "seed": dict(tree="seed", names=["fast", "exact"], bytes=100, screen_ns=1)

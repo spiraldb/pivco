@@ -203,7 +203,7 @@ def parser_for(description):
     return parser
 
 
-def run(parser, experiment):
+def run(parser, experiment, check_inputs=None):
     args = parser.parse_args()
     if min(args.width, args.steps) < 1 or args.rounds < 4 or args.rounds % 4:
         parser.error("positive steps and width, rounds a positive multiple of four")
@@ -215,6 +215,8 @@ def run(parser, experiment):
         parser.error("require distinct filenames")
     if args.out.exists():
         parser.error("choose a new output directory")
+    if check_inputs:
+        check_inputs(args, files)
     worker = oracle.build()
     args.backend = args.backend or oracle.default_backend(
         subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout

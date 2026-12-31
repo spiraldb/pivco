@@ -45,6 +45,12 @@ def proposals(pool, counts, budget, rng):
     return draws
 
 
+def tree_bytes(wire):
+    """The single hex-encoded tree sits before the 4-byte aligned directory."""
+    size = len(wire) // 2
+    return (size + 3) // 4 * 4
+
+
 def shortlist(draws, scores, pool, scale, width, rng):
     # A sample can misprice rare symbols. Anchor the change to a measured
     # parent, and also rank raw samples so a bad parent cannot veto a jump.
@@ -52,11 +58,13 @@ def shortlist(draws, scores, pool, scale, width, rng):
         p = move["parent"] or min(pool, key=lambda key: pool[key]["bytes"])
         size, ns = scores[w]
         base, cost = scores[p]
+        # Only the block payload scales with sample size. Each tree is stored once.
+        fixed = tree_bytes(w) - tree_bytes(p)
         move.update(
             sample_bytes=size,
             sample_ns=ns,
-            size=pool[p]["bytes"] + (size - base) * scale,
-            latency=pool[p]["screen_ns"] * ns / cost,
+            size=pool[p]["bytes"] + fixed + (size - base - fixed) * scale,
+            latency=pool[p]["screen_ns"] * (ns / cost if cost else 1),
         )
     caps = oracle.select_targets(list(pool.values()))
     for move in draws.values():
@@ -216,8 +224,6 @@ def calibrate(args, dest, name, case, system, counts, targets, sizes, measure):
 def compare(args, worker, system, source, dest):
     data = source.read_bytes()
     counts = Counter(data)
-    if args.exhaustive and len(counts) > regions.MAX_EXACT:
-        raise ValueError("--exhaustive requires at most six active symbols")
     case = dict(
         name=source.name,
         sha256=oracle.digest(data),
@@ -316,6 +322,13 @@ def compare(args, worker, system, source, dest):
     calibrate(args, dest, name, case, system, counts, targets, sizes, measure)
 
 
+def check_inputs(args, files):
+    if args.exhaustive:
+        for path in files:
+            if not 1 <= len(set(path.read_bytes())) <= regions.MAX_EXACT:
+                raise ValueError(f"--exhaustive requires one to six active symbols in {path}")
+
+
 def positive(value):
     if int(value) < 1:
         raise ValueError("expected positive integer")
@@ -338,4 +351,4 @@ if __name__ == "__main__":
         action="store_true",
         help="check all single edits until no strict size improvement remains",
     )
-    refine.run(parser, compare)
+    refine.run(parser, compare, check_inputs)
