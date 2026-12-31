@@ -52,13 +52,13 @@ impl MetalDevice {
             };
             let queue = device
                 .newCommandQueue()
-                .ok_or_else(|| Error::new("Metal queue allocation failed"))?;
+                .ok_or_else(|| Error::Backend("Metal queue allocation failed".into()))?;
             let library = device
                 .newLibraryWithSource_options_error(
                     &NSString::from_str(include_str!("decode.metal")),
                     None,
                 )
-                .map_err(|e| Error::new(format!("Metal shader compilation failed: {e}")))?;
+                .map_err(|e| Error::Backend(format!("Metal shader compilation failed: {e}")))?;
             let prepare = pipeline(&device, &library, "prepare")?;
             let decode = pipeline(&device, &library, "decode")?;
             let simd = simd_pipelines(&device, &library);
@@ -79,8 +79,8 @@ impl MetalDevice {
 
     /// Why this device uses the scalar decoder, if SIMD specialization failed
     /// or the pipeline lacks the required capabilities.
-    pub fn simd_unavailable_reason(&self) -> Option<&str> {
-        self.0.simd.as_ref().err().map(Error::message)
+    pub fn simd_unavailable_reason(&self) -> Option<String> {
+        self.0.simd.as_ref().err().map(ToString::to_string)
     }
 
     /// Name reported by the selected Metal device.
@@ -140,7 +140,7 @@ impl MetalDevice {
             let command = self.0.command()?;
             let encoder = command
                 .computeCommandEncoder()
-                .ok_or_else(|| Error::new("Metal encoder allocation failed"))?;
+                .ok_or_else(|| Error::Backend("Metal encoder allocation failed".into()))?;
             encoder.setComputePipelineState(&pipeline);
             // SAFETY: the shader reads one Probe and writes WORDS initialized u32s.
             unsafe {
@@ -156,7 +156,7 @@ impl MetalDevice {
             let decoded =
                 unsafe { slice::from_raw_parts(output.contents().cast::<u32>().as_ptr(), WORDS) };
             if !decoded.iter().copied().eq(1..=WORDS as u32) {
-                return Err(Error::new("Metal node/tile/merge ABI mismatch"));
+                return Err(Error::Backend("Metal node/tile/merge ABI mismatch".into()));
             }
             Ok(())
         })
@@ -173,10 +173,12 @@ pub(crate) fn allocate(
     // Metal requires a valid binding even for arrays no thread will index.
     let size = bytes.max(16);
     if size > gpu.maxBufferLength() {
-        return Err(Error::new("Metal buffer exceeds the device limit"));
+        return Err(Error::LimitExceeded(
+            "Metal buffer exceeds the device limit".into(),
+        ));
     }
     gpu.newBufferWithLength_options(size, mode)
-        .ok_or_else(|| Error::new(format!("Metal cannot allocate {size} bytes")))
+        .ok_or_else(|| Error::Backend(format!("Metal cannot allocate {size} bytes")))
 }
 
 pub(crate) fn upload<T: Copy>(buffer: &Buffer, data: &[T]) {
@@ -193,7 +195,7 @@ impl Context {
     pub fn command(&self) -> Result<Command> {
         self.queue
             .commandBuffer()
-            .ok_or_else(|| Error::new("Metal command allocation failed"))
+            .ok_or_else(|| Error::Backend("Metal command allocation failed".into()))
     }
 }
 
@@ -207,7 +209,7 @@ pub(crate) fn size(width: usize) -> MTLSize {
 
 pub(crate) fn check_completed(command: &ProtocolObject<dyn MTLCommandBuffer>) -> Result<()> {
     if command.status() != MTLCommandBufferStatus::Completed {
-        return Err(Error::new(format!(
+        return Err(Error::Backend(format!(
             "Metal command failed: {:?}",
             command.error()
         )));
@@ -222,10 +224,10 @@ fn pipeline(
 ) -> Result<Pipeline> {
     let function = library
         .newFunctionWithName(&NSString::from_str(name))
-        .ok_or_else(|| Error::new(format!("Metal function missing: {name}")))?;
+        .ok_or_else(|| Error::Backend(format!("Metal function missing: {name}")))?;
     device
         .newComputePipelineStateWithFunction_error(&function)
-        .map_err(|e| Error::new(format!("Metal pipeline creation failed: {e}")))
+        .map_err(|e| Error::Backend(format!("Metal pipeline creation failed: {e}")))
 }
 
 fn simd_pipelines(
@@ -233,7 +235,9 @@ fn simd_pipelines(
     library: &ProtocolObject<dyn MTLLibrary>,
 ) -> Result<[SimdPipelines; 2]> {
     if !cfg!(target_arch = "aarch64") {
-        return Err(Error::new("SIMD decoding requires Apple silicon"));
+        return Err(Error::Backend(
+            "SIMD decoding requires Apple silicon".into(),
+        ));
     }
     let direct = pipeline(device, library, "decode_direct")?;
     let specialize = |paired: bool| -> Result<SimdPipelines> {
@@ -250,10 +254,14 @@ fn simd_pipelines(
         let make = |name: &str| {
             let function = library
                 .newFunctionWithName_constantValues_error(&NSString::from_str(name), &constants)
-                .map_err(|e| Error::new(format!("Metal specialization failed for {name}: {e}")))?;
+                .map_err(|e| {
+                    Error::Backend(format!("Metal specialization failed for {name}: {e}"))
+                })?;
             device
                 .newComputePipelineStateWithFunction_error(&function)
-                .map_err(|e| Error::new(format!("Metal pipeline creation failed for {name}: {e}")))
+                .map_err(|e| {
+                    Error::Backend(format!("Metal pipeline creation failed for {name}: {e}"))
+                })
         };
         Ok((
             make("prepare_simd")?,
@@ -277,5 +285,7 @@ fn simd_pipelines(
         .iter()
         .all(|(prep, walk)| fits(prep, 32) && walk.iter().zip(WIDTHS).all(|(p, w)| fits(p, w)))
         .then_some(variants)
-        .ok_or_else(|| Error::new("Metal pipeline limits do not support 32-lane SIMD decoding"))
+        .ok_or_else(|| {
+            Error::Backend("Metal pipeline limits do not support 32-lane SIMD decoding".into())
+        })
 }

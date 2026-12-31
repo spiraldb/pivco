@@ -31,7 +31,7 @@
 use alloc::vec::Vec;
 
 use crate::bitmap_rans::{BitmapEstimate, BitmapKind, estimate_node_bitmap};
-use crate::error::pivco_ensure;
+use crate::error::ensure_argument;
 use crate::tree::{ChildSpec, PivcoNode};
 use crate::{BYTE_BLOCK_SIZE, MAX_SYMBOLS, PivcoTree, Result, vertical};
 
@@ -246,17 +246,17 @@ impl Model {
         self.scales = Scales::IDENTITY;
         let mut seen = [false; SCALE_SLOTS];
         for scale in scales {
-            pivco_ensure!(
+            ensure_argument!(
                 valid(scale.encode) && valid(scale.decode),
                 "Timing multipliers for {:?} must be within 1/{max}..={max}",
                 scale.op,
                 max = OpScale::MAX
             );
             if let Op::Flat(d) | Op::Vertical(d) = scale.op {
-                pivco_ensure!((2..=7).contains(&d), "No {:?} operation", scale.op);
+                ensure_argument!((2..=7).contains(&d), "No {:?} operation", scale.op);
             }
             let slot = scale.op.slot();
-            pivco_ensure!(!seen[slot], "{:?} is scaled twice", scale.op);
+            ensure_argument!(!seen[slot], "{:?} is scaled twice", scale.op);
             seen[slot] = true;
             self.scales.0[slot] = [scale.encode as f32, scale.decode as f32];
         }
@@ -272,12 +272,12 @@ impl Model {
         rows: usize,
         pha: bool,
     ) -> Result<Estimate> {
-        pivco_ensure!(
+        ensure_argument!(
             (1..=BYTE_BLOCK_SIZE).contains(&rows),
             "Invalid block length {rows}"
         );
         let total: u128 = counts.iter().map(|&v| u128::from(v)).sum();
-        pivco_ensure!(total > 0, "Empty sample histogram");
+        ensure_argument!(total > 0, "Empty sample histogram");
         // Round cumulative mass so sibling counts always sum to the parent.
         let mut prefix = [0; MAX_SYMBOLS + 1];
         let mut mass = 0;
@@ -285,7 +285,7 @@ impl Model {
             mass += u128::from(counts[usize::from(sym)]);
             prefix[i + 1] = ((mass * rows as u128 + total / 2) / total) as usize;
         }
-        pivco_ensure!(mass == total, "Sample contains symbols missing from tree");
+        ensure_argument!(mass == total, "Sample contains symbols missing from tree");
         let mut walk = Walk {
             model: *self,
             tree,

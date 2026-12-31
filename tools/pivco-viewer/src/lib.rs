@@ -302,7 +302,7 @@ fn layout_json(layout: &Layout) -> Value {
         })
         .collect();
     json!({
-        "error": layout.error.as_ref().map(|e| e.message().to_owned()),
+        "error": layout.error.as_ref().map(|e| e.to_string()),
         "regions": regions,
         "trees": trees,
         "blocks": blocks,

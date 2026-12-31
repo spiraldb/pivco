@@ -156,9 +156,9 @@ impl DecodePlan {
             }
             let first = view.block_body_offset(0);
             let end = view.block_body_offset(view.num_blocks());
-            let next = body_base
-                .checked_add(end - first)
-                .ok_or_else(|| crate::Error::new("GPU batch payload exceeds 4 GiB"))?;
+            let next = body_base.checked_add(end - first).ok_or_else(|| {
+                crate::Error::LimitExceeded("GPU batch payload exceeds 4 GiB".into())
+            })?;
             spans.push(&view.bodies()[first as usize..end as usize]);
             plan.append(view, first, body_base, &mut alphabets)?;
             body_base = next;
@@ -181,7 +181,7 @@ impl DecodePlan {
             .len
             .checked_add(view.len())
             .filter(|&n| u32::try_from(n).is_ok())
-            .ok_or_else(|| crate::Error::new("GPU output exceeds 4 GiB"))?;
+            .ok_or_else(|| crate::Error::LimitExceeded("GPU output exceeds 4 GiB".into()))?;
         for b in 0..view.num_blocks() {
             let base = plan.nodes.len() as u32;
             let block = view.block(b);
@@ -228,10 +228,9 @@ impl DecodePlan {
                     node.kind == 16 && node.has_leaf_children() && node.expected_right == u32::MAX;
                 if node.n > 0 && node.kind != 64 && !raw_leaves {
                     node.rank = plan.words;
-                    plan.words = plan
-                        .words
-                        .checked_add(node.n.div_ceil(32))
-                        .ok_or_else(|| crate::Error::new("GPU bitmap arena overflow"))?;
+                    plan.words = plan.words.checked_add(node.n.div_ceil(32)).ok_or_else(|| {
+                        crate::Error::LimitExceeded("GPU bitmap arena overflow".into())
+                    })?;
                     plan.bitmaps.push(i as u32);
                 }
             }

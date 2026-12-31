@@ -273,7 +273,7 @@ fn budget_counts_identical_streams_and_keeps_first_options() -> Result<()> {
             Target::Neon,
             &mut out,
             |_, buf| {
-                assert_eq!(buf.as_slice(), []);
+                assert_eq!(buf.as_slice(), [0_u8; 0]);
                 buf.extend_from_slice(&expected);
                 Ok(())
             },
@@ -290,10 +290,10 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
     let input = text(20 << 10);
     for base in BASES {
         let encode = |opts: ByteOptions, buf: &mut Vec<u8>| {
-            assert_eq!(buf.as_slice(), []);
+            assert_eq!(buf.as_slice(), [0_u8; 0]);
             if opts.joint_effort == JointEffort::Exact {
                 buf.push(0);
-                return Err(Error::new("refused"));
+                return Err(Error::Backend("refused".into()));
             }
             buf.extend(compress_bytes(&input, opts)?);
             Ok(())
@@ -315,7 +315,7 @@ fn budget_skips_candidates_that_fail() -> Result<()> {
         for input in [&input[..], &[]] {
             let refuse = |_: ByteOptions, buf: &mut Vec<u8>| {
                 buf.push(0);
-                Err(Error::new("refused"))
+                Err(Error::Backend("refused".into()))
             };
             let mut out = vec![1];
             let err = budgeted_into_with(

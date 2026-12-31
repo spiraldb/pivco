@@ -37,6 +37,7 @@ use crate::codec::encode_two_leaf_block_trusted;
 use crate::codec::estimate_subtree_bits;
 use crate::error::Error;
 use crate::error::Result;
+use crate::error::ensure_argument;
 use crate::error::pivco_ensure;
 use crate::error::pivco_ensure_eq;
 use crate::error::pivco_err;
@@ -260,10 +261,11 @@ impl ByteOptions {
         } else {
             self.max_depth
         };
-        pivco_ensure!(
-            (1..=MAX_TREE_DEPTH).contains(&md),
-            "Pivco byte max_depth {md} must be in 1..={MAX_TREE_DEPTH}"
-        );
+        if !(1..=MAX_TREE_DEPTH).contains(&md) {
+            return Err(Error::InvalidArgument(alloc::format!(
+                "Pivco byte max_depth {md} must be in 1..={MAX_TREE_DEPTH}"
+            )));
+        }
         Ok(md)
     }
 }
@@ -570,7 +572,7 @@ impl ByteEncoder {
         self.offsets.clear();
         self.offsets
             .try_reserve(directory_len)
-            .map_err(|_| pivco_err!("Pivco block directory too large"))?;
+            .map_err(|_| Error::LimitExceeded("Pivco block directory too large".into()))?;
         self.offsets.resize(ENTRY_SIZE, 0);
         let base = bodies.len();
         for (i, chunk) in input.chunks(BYTE_BLOCK_SIZE).enumerate() {
@@ -592,10 +594,11 @@ impl ByteEncoder {
             }
             let header_end = self.headers.len();
             let body_end = bodies.len() - base;
-            pivco_ensure!(
-                header_end + body_end <= BLOCK_OFFSET_MASK as usize,
-                "Pivco byte payload exceeds 2 GiB offset limit"
-            );
+            if header_end + body_end > BLOCK_OFFSET_MASK as usize {
+                return Err(Error::LimitExceeded(
+                    "Pivco byte payload exceeds 2 GiB offset limit".into(),
+                ));
+            }
             if i == 0
                 && input.len() > BYTE_BLOCK_SIZE
                 && let Some(limit) = canary
@@ -1171,14 +1174,14 @@ impl ByteEncoder {
                 + directory_len
                 + payload_capacity(len),
         )
-        .map_err(|_| pivco_err!("Pivco container too large"))?;
+        .map_err(|_| Error::LimitExceeded("Pivco container too large".into()))?;
         let header_start = out.len();
         let res = (|| -> Result<bool> {
             out.resize(header_start + ContainerHeader::BYTES, 0);
             let tree_start = out.len();
             plan.trees[0].write_to(out);
             let tree_len = u16::try_from(out.len() - tree_start)
-                .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+                .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
             plan.write_section_to(out)?;
             let header = ContainerHeader {
                 version: plan.version(),
@@ -1254,7 +1257,7 @@ impl ByteEncoder {
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let n = symbols.len();
-        pivco_ensure!(
+        ensure_argument!(
             (1..=BYTE_BLOCK_SIZE).contains(&n),
             "Pivco byte block length {n} must be in 1..={BYTE_BLOCK_SIZE}"
         );
@@ -1315,7 +1318,7 @@ impl ByteEncoder {
                         .copied()
                         .find(|&b| b != sym)
                         .unwrap_or_default();
-                    return Err(pivco_err!("Byte {bad:#04x} is not present in PivcoTree"));
+                    return Err(Error::MissingSymbol { symbol: bad });
                 }
                 return Ok(());
             }
@@ -1410,7 +1413,7 @@ fn missing_symbol_error(tree: &PivcoTree, symbols: &[u8]) -> Error {
         .copied()
         .find(|&b| tree.sym_to_rank[usize::from(b)] == 0xFF)
         .unwrap_or_default();
-    pivco_err!("Byte {sym:#04x} is not present in PivcoTree")
+    Error::MissingSymbol { symbol: sym }
 }
 
 /// Reusable single-threaded bottom-up block decoder for 256-symbol byte streams (analogous to
@@ -1477,12 +1480,12 @@ impl ByteDecoder {
         view: &ContainerView<'_>,
         out: &mut [u8],
     ) -> Result<usize> {
-        pivco_ensure!(
-            out.len() >= view.len,
-            "Output buffer length {} < decompressed length {}",
-            out.len(),
-            view.len
-        );
+        if out.len() < view.len {
+            return Err(Error::OutputLength {
+                required: view.len,
+                actual: out.len(),
+            });
+        }
         let out = &mut out[..view.len];
         if view.all_blocks_raw() {
             return decompress_raw_container(view, out);
@@ -1546,13 +1549,13 @@ impl ByteDecoder {
         block_len: usize,
         out: &mut [u8],
     ) -> Result<()> {
-        pivco_ensure_eq!(
-            out.len(),
-            block_len,
-            "Output buffer length {} != block_len {block_len}",
-            out.len()
-        );
-        pivco_ensure!(
+        if out.len() != block_len {
+            return Err(Error::OutputLength {
+                required: block_len,
+                actual: out.len(),
+            });
+        }
+        ensure_argument!(
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={BYTE_BLOCK_SIZE}"
         );
@@ -1578,7 +1581,7 @@ impl ByteDecoder {
         block: ByteBlock<'_>,
         block_len: usize,
     ) -> Result<&[u8]> {
-        pivco_ensure!(
+        ensure_argument!(
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={BYTE_BLOCK_SIZE}"
         );
@@ -1595,9 +1598,13 @@ pub fn decode_symbol_at(
     pos: usize,
 ) -> Result<u8> {
     let lvl = level();
-    pivco_ensure!(
+    ensure_argument!(
         (1..=BYTE_BLOCK_SIZE).contains(&block_len),
         "Pivco byte block length {block_len} must be in 1..={BYTE_BLOCK_SIZE}"
+    );
+    ensure_argument!(
+        pos < block_len,
+        "Position {pos} outside block of {block_len} bytes"
     );
     let mut bm_scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
     decode_symbol_at_block(lvl, tree, block, block_len, pos, &mut bm_scratch)
@@ -1644,34 +1651,30 @@ fn resolve_byte_predicate(tree: &PivcoTree, pred: BytePredicate) -> Result<Resol
             None => ResolvedBytePred::Const(true),
         }),
         BytePredicate::Lt(v) => {
-            pivco_ensure!(
-                tree.is_order_preserving(),
-                "Range predicate Lt requires an OrderPreserving PivcoTree"
-            );
+            if !tree.is_order_preserving() {
+                return Err(Error::UnorderedTree);
+            }
             let split = rank_to_sym.partition_point(|&s| s < v);
             Ok(split_to_lt(split, rank_to_sym.len(), false))
         }
         BytePredicate::Lte(v) => {
-            pivco_ensure!(
-                tree.is_order_preserving(),
-                "Range predicate Lte requires an OrderPreserving PivcoTree"
-            );
+            if !tree.is_order_preserving() {
+                return Err(Error::UnorderedTree);
+            }
             let split = rank_to_sym.partition_point(|&s| s <= v);
             Ok(split_to_lt(split, rank_to_sym.len(), false))
         }
         BytePredicate::Gt(v) => {
-            pivco_ensure!(
-                tree.is_order_preserving(),
-                "Range predicate Gt requires an OrderPreserving PivcoTree"
-            );
+            if !tree.is_order_preserving() {
+                return Err(Error::UnorderedTree);
+            }
             let split = rank_to_sym.partition_point(|&s| s <= v);
             Ok(split_to_lt(split, rank_to_sym.len(), true))
         }
         BytePredicate::Gte(v) => {
-            pivco_ensure!(
-                tree.is_order_preserving(),
-                "Range predicate Gte requires an OrderPreserving PivcoTree"
-            );
+            if !tree.is_order_preserving() {
+                return Err(Error::UnorderedTree);
+            }
             let split = rank_to_sym.partition_point(|&s| s < v);
             Ok(split_to_lt(split, rank_to_sym.len(), true))
         }
@@ -1698,7 +1701,7 @@ fn directory_size(blocks: usize) -> Result<usize> {
     blocks
         .checked_add(1)
         .and_then(|n| n.checked_mul(ENTRY_SIZE))
-        .ok_or_else(|| pivco_err!("Pivco block directory length overflow"))
+        .ok_or_else(|| Error::LimitExceeded("Pivco block directory length overflow".into()))
 }
 
 fn directory_entries(offsets: &[u8]) -> impl ExactSizeIterator<Item = (u32, u32)> + Clone + '_ {
@@ -2066,7 +2069,7 @@ impl EncodedBytes {
         let tree_start = out.len();
         self.tree().write_to(&mut out);
         let tree_len = u16::try_from(out.len() - tree_start)
-            .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+            .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
         plan.write_section_to(&mut out)?;
         let header = ContainerHeader {
             version: plan.version(),
@@ -2338,11 +2341,12 @@ impl<'a> BytesView<'a> {
     /// Returns an error if `blocks` is not a range within `0..=num_blocks`.
     pub fn slice_blocks(&self, blocks: core::ops::Range<usize>) -> Result<Self> {
         let core::ops::Range { start, end } = blocks;
-        pivco_ensure!(
-            start <= end && end <= self.num_blocks(),
-            "Pivco block range {start}..{end} out of bounds for {} blocks",
-            self.num_blocks()
-        );
+        if !(start <= end && end <= self.num_blocks()) {
+            return Err(Error::InvalidArgument(alloc::format!(
+                "Pivco block range {start}..{end} out of bounds for {} blocks",
+                self.num_blocks()
+            )));
+        }
         if start == end {
             return Ok(Self {
                 len: 0,
@@ -2410,13 +2414,12 @@ impl<'a> BytesView<'a> {
     }
 
     fn decode_into_ws(&self, lvl: Level, ws: &mut DecodeWorkspace, out: &mut [u8]) -> Result<()> {
-        pivco_ensure_eq!(
-            out.len(),
-            self.len,
-            "Output buffer length {} != encoded length {}",
-            out.len(),
-            self.len
-        );
+        if out.len() != self.len {
+            return Err(Error::OutputLength {
+                required: self.len,
+                actual: out.len(),
+            });
+        }
         for b in 0..self.num_blocks() {
             if self.block_is_raw(b) {
                 let start = b * BYTE_BLOCK_SIZE;
@@ -2431,11 +2434,12 @@ impl<'a> BytesView<'a> {
 
     /// Decodes only the blocks overlapping `start..end`, returning the sliced byte range.
     pub fn decode_range(&self, start: usize, end: usize) -> Result<Vec<u8>> {
-        pivco_ensure!(
-            start <= end && end <= self.len,
-            "Pivco byte range {start}..{end} out of bounds for len {}",
-            self.len
-        );
+        if !(start <= end && end <= self.len) {
+            return Err(Error::InvalidArgument(alloc::format!(
+                "Pivco byte range {start}..{end} out of bounds for len {}",
+                self.len
+            )));
+        }
         let mut out = vec![0u8; end - start];
         if start < end {
             let mut decoder = ByteDecoder::for_tree(self.tree(), BYTE_BLOCK_SIZE.min(self.len));
@@ -2457,17 +2461,18 @@ impl<'a> BytesView<'a> {
         decoder: &mut ByteDecoder,
         out: &mut [u8],
     ) -> Result<()> {
-        pivco_ensure!(
-            start <= end && end <= self.len,
-            "Pivco byte range {start}..{end} out of bounds for len {}",
-            self.len
-        );
-        pivco_ensure!(
-            out.len() >= end - start,
-            "Output buffer length {} < range length {}",
-            out.len(),
-            end - start
-        );
+        if !(start <= end && end <= self.len) {
+            return Err(Error::InvalidArgument(alloc::format!(
+                "Pivco byte range {start}..{end} out of bounds for len {}",
+                self.len
+            )));
+        }
+        if out.len() < end - start {
+            return Err(Error::OutputLength {
+                required: end - start,
+                actual: out.len(),
+            });
+        }
         if start == end {
             return Ok(());
         }
@@ -2506,11 +2511,12 @@ impl<'a> BytesView<'a> {
     /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
     pub fn get(&self, index: usize) -> Result<u8> {
         let lvl = level();
-        pivco_ensure!(
-            index < self.len,
-            "Pivco byte index {index} out of bounds for len {}",
-            self.len
-        );
+        if index >= self.len {
+            return Err(Error::InvalidArgument(alloc::format!(
+                "Pivco byte index {index} out of bounds for len {}",
+                self.len
+            )));
+        }
         let block_idx = index / BYTE_BLOCK_SIZE;
         let pos_in_block = index % BYTE_BLOCK_SIZE;
         if self.block_is_raw(block_idx) {
@@ -2568,11 +2574,12 @@ impl<'a> BytesView<'a> {
     ) -> Result<()> {
         let lvl = level();
         let out_bytes = self.len.div_ceil(8);
-        pivco_ensure!(
-            out.len() >= out_bytes,
-            "Predicate output length {} < {out_bytes}",
-            out.len()
-        );
+        if out.len() < out_bytes {
+            return Err(Error::OutputLength {
+                required: out_bytes,
+                actual: out.len(),
+            });
+        }
         for tree in self.trees {
             resolve_byte_predicate(tree, pred)?;
         }
@@ -2809,8 +2816,9 @@ impl<'a> TreePlanRef<'a> {
         if self.trees.len() <= 1 {
             return Ok(());
         }
-        let extra = u16::try_from(self.trees.len() - 1)
-            .map_err(|_| pivco_err!("Pivco byte container has more than 65,536 trees"))?;
+        let extra = u16::try_from(self.trees.len() - 1).map_err(|_| {
+            Error::LimitExceeded("Pivco byte container has more than 65,536 trees".into())
+        })?;
         out.extend_from_slice(&extra.to_le_bytes());
         for tree in &self.trees[1..] {
             let len_pos = out.len();
@@ -2818,7 +2826,7 @@ impl<'a> TreePlanRef<'a> {
             let tree_start = out.len();
             tree.write_to(out);
             let len = u16::try_from(out.len() - tree_start)
-                .map_err(|_| pivco_err!("PivcoTree metadata exceeds u16::MAX"))?;
+                .map_err(|_| Error::LimitExceeded("PivcoTree metadata exceeds u16::MAX".into()))?;
             out[len_pos..len_pos + 2].copy_from_slice(&len.to_le_bytes());
         }
         out.extend_from_slice(self.block_trees);
@@ -3222,7 +3230,7 @@ impl<'a> ContainerView<'a> {
         let tree_start = ContainerHeader::BYTES;
         let tree_end = tree_start
             .checked_add(tree_len)
-            .ok_or_else(|| pivco_err!("Pivco tree length overflow"))?;
+            .ok_or_else(|| Error::LimitExceeded("Pivco tree length overflow".into()))?;
         pivco_ensure!(
             tree_end <= bytes.len(),
             "Truncated Pivco byte container tree metadata"
@@ -3576,7 +3584,7 @@ pub fn estimate_byte_compressed_bits(
         rank_counts[rank] = c;
         count_sum = count_sum.saturating_add(c);
     }
-    pivco_ensure!(
+    ensure_argument!(
         count_sum > 0,
         "estimate_byte_compressed_bits: non-zero total_len ({total_len}) with zero symbol counts"
     );
