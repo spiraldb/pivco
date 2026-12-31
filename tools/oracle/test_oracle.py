@@ -39,6 +39,17 @@ class OracleTests(unittest.TestCase):
             for cap in range(10, 17):
                 self.assertEqual(oracle.winner(order, cap), oracle.winner(frontier, cap))
 
+    def test_screen_requires_every_tree_and_preserves_hex_case(self):
+        def run(worker, settings, phase, output, trees):
+            self.assertEqual(phase, "screen")
+            self.assertEqual(settings["file"].read_bytes(), b"abc")
+            output.write_text(json.dumps(dict(tree="00ab", bytes=42, column_ns=5)))
+
+        with patch.object(oracle, "invoke", side_effect=run):
+            self.assertEqual(oracle.screen(None, {}, b"abc", ["00AB"]), {"00AB": (42, 5)})
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                oracle.screen(None, {}, b"abc", ["00ab", "00cd"])
+
     def test_missing_replay_row(self):
         def empty(worker, settings, phase, output, **kwargs):
             output.write_text("")

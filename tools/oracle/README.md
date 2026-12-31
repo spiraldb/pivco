@@ -364,3 +364,17 @@ and presets. The comparison uses the last 16 replay rounds.
 
 Peak memory includes one compressed stream for each distinct tree in the
 combined pool. Start with the default budget for large columns.
+
+## Screen candidates on a sample
+
+```sh
+target/release/pivco-oracle sample.raw --screen --trees trees.jsonl -o scores.jsonl
+```
+
+Supply the same JSON Lines input as for `--measure`. Each distinct tree
+produces a row with its hex `tree`, actual encoded `bytes` and estimated
+decode time in `column_ns`, including raw blocks and the short final block.
+Sample whole, aligned blocks in their original order so only the final
+block can be short. The estimate covers the sample alone.
+Screening reuses a single encoded buffer. Use `--measure` on the full column
+to check round trips and time decode. A sample can miss rare symbols.

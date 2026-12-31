@@ -60,9 +60,17 @@ fn cli() -> Command {
                 .help("Time checked whole-column decode against Fast and Exact"),
         )
         .arg(
+            Arg::new("screen")
+                .long("screen")
+                .requires_all(["trees", "output"])
+                .action(clap::ArgAction::SetTrue)
+                .help("Score trees on a sample without timing decode"),
+        )
+        .group(clap::ArgGroup::new("replay").args(["measure", "screen"]))
+        .arg(
             Arg::new("trees")
                 .long("trees")
-                .requires("measure")
+                .requires("replay")
                 .value_parser(value_parser!(PathBuf))
                 .help("Replay search output or {label, tree} JSON Lines instead of searching"),
         )
@@ -167,6 +175,9 @@ fn main() -> Result<()> {
         if !(min.is_finite() && min >= 0.) {
             return Err("--min-sample-ms must be finite and at least 0".into());
         }
+    }
+    if args.get_flag("screen") {
+        return measure::screen(&input, model, pha, &args);
     }
     let column = Column::new(input, model, pha)?;
     if measure {
