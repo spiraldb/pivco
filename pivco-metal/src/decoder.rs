@@ -81,7 +81,7 @@ impl MetalDevice {
         let symbol_bytes = size.symbols + 256 + scratch;
         let limit = gpu.maxBufferLength().min(u32::MAX as usize);
         let scheduled = tiles >= 512
-            && self.0.simd.is_ok()
+            && self.0.simd_planning
             && self.0.schedule.is_ok()
             && queue_bytes.max(merge_bytes).max(symbol_bytes) <= limit;
         let buffers = [
@@ -603,7 +603,8 @@ impl MetalDecoder {
         if let Some(plan) = planner {
             let count = plan.blocks as usize;
             let simd = |pipeline: &Pipeline| {
-                pipeline.threadExecutionWidth() == 32
+                ctx.simd_planning
+                    && pipeline.threadExecutionWidth() == 32
                     && pipeline.maxTotalThreadsPerThreadgroup() >= 32
             };
             let walk = ctx.planned_walk.as_ref().ok().filter(|p| simd(p));
@@ -805,8 +806,7 @@ mod tests {
     fn device_plan_scalar_fallback() -> Result<()> {
         let mut device = MetalDevice::system_default()?.unwrap();
         let context = alloc::rc::Rc::get_mut(&mut device.0).unwrap();
-        context.simd = Err(Error::Backend("force scalar".into()));
-        context.planner = Err(Error::Backend("force serial parser".into()));
+        context.simd_planning = false;
         let data: alloc::vec::Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
         let encoded = EncodedBytes::encode_with_options(&data, ByteOptions::pha())?;
         let wire = encoded.to_bytes()?;

@@ -80,7 +80,8 @@ allocation the producer filled and writes the result directly into a
 second shared buffer. Temporary descriptors, bitmaps and ranks stay in
 private storage. The planner writes directory records, tree templates
 and alphabets directly into their Metal bindings. SIMD stages share one
-encoder and binding set.
+encoder and binding set. The Apple Paravirtual GPU uses separate scalar
+GPU passes for planning, preparation and decoding.
 
 ```rust,no_run
 use std::io::Read;
