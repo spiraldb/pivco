@@ -128,20 +128,10 @@ walks through real encoder bytes.
 Use `Compressor::new().with_max_version(FormatVersion::V1)` to limit the writer
 to a reader's capabilities. V1 is currently the only supported wire version.
 
-## Advanced API and migration
+## Advanced API
 
-Use `compress(input, strategy)` for standalone containers. For explicit settings,
-import `ByteOptions`, `ByteEncoder` and `JointEffort` from `pivco::advanced`.
-
-| Previous API | Current API |
-| --- | --- |
-| `compress_bytes(input, opts)` | `advanced::compress_bytes(input, opts)` |
-| `compress_bytes_budgeted` and `compress_bytes_budgeted_into` | Import both from `advanced`. The `_into` form takes a `cost::Target` for the intended reader. |
-| `decompress_bytes(&wire)` | `decompress(&wire)`. Use `decompress_bytes_into` for a caller-owned buffer. |
-| `EncodedBytes::encode(input, opts)` | `EncodedBytes::encode(input, strategy)` or `EncodedBytes::encode_with_options(input, opts)` |
-| `encoded.get(i)` and other reads | `encoded.as_view().get(i)`. Reuse the same view for ranges and predicates. |
-| `TreeCache` | Keep a `CompressionTree` and [decide when to refit](#reusing-a-tree). |
-| Error message checks | Match the closed `Error` enum. Only `MissingSymbol` indicates an alphabet miss. |
+For explicit encoder settings, use `ByteOptions`, `ByteEncoder` and `JointEffort`
+from `pivco::advanced`.
 
 For custom depth and effort, build a tree with
 `PivcoTree::from_histogram_with_options` and pass it to
@@ -153,7 +143,7 @@ See the [public function and method index](PUBLIC_API.md) for entry points and
 ## Stability & Versioning
 
 > [!WARNING]
-> **The wire format is not stable yet.** While the format is still evolving, `pivco` publishes
+> **The Rust API and wire format are unstable.** `pivco` publishes
 > SemVer prereleases (`0.1.0-unstable.1`, `0.1.0-unstable.2`, …). Any `-unstable.N` release may
 > break wire compatibility with previous `-unstable.M` releases, and Cargo will not automatically
 > upgrade across prereleases. Store only data that you can encode again from its source.
