@@ -63,6 +63,9 @@ An experimental bitmap record contains a codec tag, a `u16` right count
 unless both children are leaves, and a `u16` payload length. The body
 holds exactly that many payload bytes.
 
+Dynamic byte Huffman (`0x43`) stores canonical code lengths and symbols,
+three `u16` stream sizes and four interleaved byte streams.
+
 The [codec registry](../src/unstable/payload.rs) defines the accepted tags
 and selection order. Each tag has a single interpretation across node types.
 

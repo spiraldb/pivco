@@ -15,6 +15,7 @@
 //! # Ok::<(), pivco::Error>(())
 //! ```
 
+mod dhuf;
 mod payload;
 
 #[cfg(test)]

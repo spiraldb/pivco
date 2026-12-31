@@ -52,6 +52,8 @@ codecs! {
     Xor = 0x40 => xor,
     // Try small alphabets before models with context tables.
     // Put full byte codebooks last so earlier wins tighten their byte budget.
+    /// Dynamic canonical byte Huffman for large regions.
+    Huffman = 0x43 => dhuf,
 }
 
 impl Codec {
