@@ -500,7 +500,7 @@ impl Default for ByteEncoder {
 
 impl ByteEncoder {
     /// Creates an empty [`ByteEncoder`] that lazily allocates only the scratch needed by each tree.
-    const fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self {
             ranks_root: Vec::new(),
             part_arena: Vec::new(),
@@ -1773,24 +1773,15 @@ pub struct EncodedBytes {
 impl EncodedBytes {
     /// Encodes `input` into a multi-block [`EncodedBytes`] using a tree fitted to `input`'s byte
     /// histogram.
-    pub fn encode(input: &[u8], opts: ByteOptions) -> Result<Self> {
-        Self::encode_in(input, opts, ByteParts::default())
+    pub fn encode_with_options(input: &[u8], opts: ByteOptions) -> Result<Self> {
+        Self::encode_options_in(input, opts, ByteParts::default())
     }
 
-    /// Encodes into the supplied directory, header and body allocations. The
-    /// vectors may grow. Tree information is replaced for the new input.
-    ///
-    /// ```
-    /// use pivco::{ByteOptions, EncodedBytes};
-    /// let opts = ByteOptions::ph();
-    /// let first = EncodedBytes::encode(b"first", opts)?;
-    /// let next = EncodedBytes::encode_in(b"second", opts, first.into_parts())?;
-    /// let view = next.as_view();
-    /// assert_eq!(view.get(1)?, b'e');
-    /// assert_eq!(view.decode()?, b"second");
-    /// # Ok::<(), pivco::Error>(())
-    /// ```
-    pub fn encode_in(input: &[u8], opts: ByteOptions, parts: ByteParts) -> Result<Self> {
+    pub(crate) fn encode_options_in(
+        input: &[u8],
+        opts: ByteOptions,
+        parts: ByteParts,
+    ) -> Result<Self> {
         Self::encode_in_at(level(), input, opts, parts)
     }
 
@@ -2281,7 +2272,7 @@ impl<'a> BytesView<'a> {
     /// ```
     /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
     ///
-    /// let encoded = EncodedBytes::encode(b"banana", ByteOptions::pha())?;
+    /// let encoded = EncodedBytes::encode_with_options(b"banana", ByteOptions::pha())?;
     /// assert!(encoded.as_view().version() <= FormatVersion::V1);
     /// # Ok::<(), pivco::Error>(())
     /// ```
@@ -2397,7 +2388,7 @@ impl<'a> BytesView<'a> {
     /// let mut workspace = DecodeWorkspace::default();
     /// let mut out = Vec::new();
     /// for input in [b"abc".repeat(1024), b"xyzzy".repeat(1024)] {
-    ///     let encoded = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    ///     let encoded = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
     ///     let view = encoded.as_view();
     ///     out.resize(view.len(), 0);
     ///     view.decode_into_with_workspace(&mut workspace, &mut out)?;

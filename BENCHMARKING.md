@@ -414,7 +414,7 @@ its source is present. Without it, only the `pivco` benchmarks are built and a w
 The `bench/all` report includes the matching `bytes-32k/ph-d3` container size and encode
 and decode throughput. To run just that suite locally, use
 `PIVCO_BENCH_ALL_SUITES=bytes-32k cargo run --release -p pivco-bench --example bench_all`.
-The `view-32k` and `view-256k` rows measure `EncodedBytes::encode` and
+The `view-32k` and `view-256k` rows measure `EncodedBytes::encode_with_options` and
 `decode_into` on the first 32 KiB and 256 KiB of each input, respectively, with parsing
 outside the timed loop. Compare `ph-d3` (fresh workspace per call) with `ph-d3-reuse`
 (one warmed workspace per input). Both rows share the same encoded array and encode

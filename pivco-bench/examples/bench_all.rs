@@ -81,12 +81,12 @@ fn main() {
             assert!(!inputs.is_empty(), "run scripts/fetch-bench-data.sh");
             for &(name, data) in &inputs {
                 let chunk = &data[..data.len().min(limit)];
-                let encoded = EncodedBytes::encode(chunk, ph_d3).unwrap();
+                let encoded = EncodedBytes::encode_with_options(chunk, ph_d3).unwrap();
                 let mut out = vec![0; chunk.len()];
                 encoded.decode_into(&mut out).unwrap();
                 assert!(out == chunk, "{suite}/{name}: byte roundtrip mismatch");
                 let encode_ns = time_one(samples, batch_ns, || {
-                    black_box(EncodedBytes::encode(black_box(chunk), ph_d3).unwrap());
+                    black_box(EncodedBytes::encode_with_options(black_box(chunk), ph_d3).unwrap());
                 });
                 let fresh_ns = time_one(samples, batch_ns, || {
                     black_box(&encoded).decode_into(&mut out).unwrap();
@@ -181,7 +181,7 @@ fn bench_flat3(data: &[u8], samples: usize, batch_ns: f64) {
     let opts = ByteOptions::pha()
         .with_joint_effort(JointEffort::Fast)
         .with_segment_blocks(0);
-    let fitted = EncodedBytes::encode(data, opts).unwrap();
+    let fitted = EncodedBytes::encode_with_options(data, opts).unwrap();
     let mut bytes = fitted.tree().to_bytes();
     assert_eq!(bytes[0], TreeOpcode::Internal.to_byte());
     let layouts = [

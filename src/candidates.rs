@@ -26,7 +26,7 @@ impl Candidate {
             Some(tree) => {
                 EncodedBytes::encode_with_tree(input, PivcoTree::from_bytes(tree)?, self.opts)
             }
-            None => EncodedBytes::encode(input, self.opts),
+            None => EncodedBytes::encode_with_options(input, self.opts),
         }
     }
 }

@@ -43,7 +43,7 @@ fn assert_ph_block(tree: &PivcoTree, input: &[u8], expected: ByteBlock<'_>) -> R
 #[test]
 fn golden_containers() -> Result<()> {
     let opts = ByteOptions::ph();
-    let raw = EncodedBytes::encode(b"abac", opts)?;
+    let raw = EncodedBytes::encode_with_options(b"abac", opts)?;
     assert_eq!(raw.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
     assert_ph_block(raw.tree(), b"abac", block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]))?;
     assert_eq!(raw.bodies(), b"abac");
@@ -102,7 +102,8 @@ fn golden_containers() -> Result<()> {
 
 #[test]
 fn golden_balanced_and_flat_blocks() -> Result<()> {
-    let balanced = EncodedBytes::encode(b"abcd", ByteOptions::ph().with_allow_flat(false))?;
+    let balanced =
+        EncodedBytes::encode_with_options(b"abcd", ByteOptions::ph().with_allow_flat(false))?;
     assert_eq!(
         balanced.tree().to_bytes(),
         [1, 1, 0, b'a', 0, b'b', 1, 0, b'c', 0, b'd']
@@ -113,7 +114,7 @@ fn golden_balanced_and_flat_blocks() -> Result<()> {
         block(&[0, 2, 0, 0, 0], &[0x0c, 2, 2, 0]),
     )?;
 
-    let flat = EncodedBytes::encode(b"abcd", ByteOptions::ph())?;
+    let flat = EncodedBytes::encode_with_options(b"abcd", ByteOptions::ph())?;
     assert_eq!(flat.tree().to_bytes(), [2, b'a', b'b', b'c', b'd']);
     assert_ph_block(flat.tree(), b"abcd", block(&[], &[0xe4, 0, 0, 0]))?;
     for encoded in [balanced, flat] {
@@ -130,7 +131,7 @@ fn golden_balanced_and_flat_blocks() -> Result<()> {
 fn golden_raw_and_header_only_blocks() -> Result<()> {
     let opts = ByteOptions::ph();
     let input = b"abacbcbcaaaa";
-    let encoded = EncodedBytes::encode(input, opts)?;
+    let encoded = EncodedBytes::encode_with_options(input, opts)?;
     assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
     assert_ph_block(encoded.tree(), b"bcbc", block(&[2, 0], &[0x0a, 0, 0, 0]))?;
     assert_ph_block(encoded.tree(), b"aaaa", block(&[1], &[]))?;
@@ -160,7 +161,7 @@ fn golden_raw_and_header_only_blocks() -> Result<()> {
 fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
     // A five-byte block needs eight bytes when stored raw. The compressed form
     // costs four body bytes plus one unpadded header byte.
-    let encoded = EncodedBytes::encode(b"ababa", ByteOptions::ph())?;
+    let encoded = EncodedBytes::encode_with_options(b"ababa", ByteOptions::ph())?;
     assert_eq!(encoded.compressed_bytes(), 5);
     assert!(encoded.block_offsets().eq([(0, 0), (1, 4)]));
     assert_eq!(encoded.decode()?, b"ababa");
@@ -175,9 +176,9 @@ fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
         .map(|i| if i % 20 == 7 { b'b' } else { b'a' })
         .collect();
     for (input, ph_bytes) in [(sparse, 17), (rans, 257)] {
-        let encoded = EncodedBytes::encode(&input, ByteOptions::pha())?;
+        let encoded = EncodedBytes::encode_with_options(&input, ByteOptions::pha())?;
         assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
-        let ph = EncodedBytes::encode(&input, ByteOptions::ph())?;
+        let ph = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
         assert_eq!(ph.compressed_bytes(), ph_bytes);
         let data = encoded.as_view().block(0);
         if input.len() == 128 {
@@ -224,7 +225,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
         ByteOptions::op_ph(),
         ByteOptions::op_pha().with_allow_flat(false),
     ] {
-        let encoded = EncodedBytes::encode(&input, opts)?;
+        let encoded = EncodedBytes::encode_with_options(&input, opts)?;
         assert_eq!(encoded.tree().rank_to_sym().len(), crate::MAX_SYMBOLS);
         assert_eq!(encoded.len(), input.len());
 
@@ -562,7 +563,7 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
         ByteOptions::op_pha(),
     ] {
         let opts = opts.with_segment_blocks(4);
-        let enc = EncodedBytes::encode(&input, opts)?;
+        let enc = EncodedBytes::encode_with_options(&input, opts)?;
         assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
 
         let wire = crate::compress_bytes(&input, opts)?;
@@ -638,7 +639,7 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
 fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
     let input = segmented_input();
     let opts = ByteOptions::ph().with_segment_blocks(4);
-    let enc = EncodedBytes::encode(&input, opts)?;
+    let enc = EncodedBytes::encode_with_options(&input, opts)?;
     let wire = enc.to_bytes()?;
     let num_trees = enc.trees().len();
     let num_blocks = enc.num_blocks();
@@ -874,7 +875,7 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
         ByteOptions::ph().with_segment_blocks(3),
         ByteOptions::op_ph().with_segment_blocks(3),
     ] {
-        let enc = EncodedBytes::encode(&data, opts)?;
+        let enc = EncodedBytes::encode_with_options(&data, opts)?;
         let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), crate::BYTE_BLOCK_SIZE);
         let out_bytes = data.len().div_ceil(8);
         for pred in [
@@ -937,7 +938,7 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
     }
 
     // Empty container `evaluate_predicate_into` and `decode_range_into`.
-    let empty_ph = EncodedBytes::encode(&[], ByteOptions::ph())?;
+    let empty_ph = EncodedBytes::encode_with_options(&[], ByteOptions::ph())?;
     let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
     empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
     let mut dec = ByteDecoder::new();
@@ -1699,7 +1700,7 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
         })
         .collect();
     let opts = ByteOptions::pha().with_segment_blocks(0);
-    let large = EncodedBytes::encode(&input, opts)?;
+    let large = EncodedBytes::encode_with_options(&input, opts)?;
     let mut horizontal = large.tree().to_bytes();
     assert_eq!(horizontal[3], 0x13);
     horizontal[3] = 3;
@@ -1721,7 +1722,7 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
     // Give the second segment a disjoint alphabet so it needs a local tree.
     let mut segments = input.clone();
     segments.extend(input.iter().map(|s| s + 16));
-    let segmented = EncodedBytes::encode(&segments, opts.with_segment_blocks(1))?;
+    let segmented = EncodedBytes::encode_with_options(&segments, opts.with_segment_blocks(1))?;
     assert!(segmented.trees().len() > 1);
     assert!(
         segmented.trees()[1..]
@@ -1985,8 +1986,8 @@ fn format_version_round_trips_through_every_writer() -> Result<()> {
     ])?;
     let opts = ByteOptions::pha().with_segment_blocks(2).with_version(v1);
     for encoded in [
-        EncodedBytes::encode(&input, opts)?,
-        EncodedBytes::encode(&[], opts)?,
+        EncodedBytes::encode_with_options(&input, opts)?,
+        EncodedBytes::encode_with_options(&[], opts)?,
         EncodedBytes::encode_with_tree(&input, vertical, opts)?,
     ] {
         assert_eq!(encoded.version(), v1);

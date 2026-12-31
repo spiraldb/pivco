@@ -165,7 +165,7 @@ fn bytes_decode(bencher: Bencher, mode: Mode) {
 )]
 fn bytes_predicate(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
-    let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&input, mode.byte_options()).unwrap();
     bencher
         .counter(divan::counter::BytesCount::new(input.len()))
         .bench_local(|| {
@@ -181,7 +181,7 @@ fn bytes_predicate(bencher: Bencher, mode: Mode) {
 )]
 fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
-    let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&input, mode.byte_options()).unwrap();
     bencher
         .counter(divan::counter::BytesCount::new(input.len()))
         .bench_local(|| {
@@ -197,7 +197,7 @@ fn bytes_range_predicate(bencher: Bencher, mode: Mode) {
 )]
 fn bytes_get(bencher: Bencher, mode: Mode) {
     let input = gen_mixed_bytes();
-    let encoded = EncodedBytes::encode(&input, mode.byte_options()).unwrap();
+    let encoded = EncodedBytes::encode_with_options(&input, mode.byte_options()).unwrap();
     let mut rng = StdRng::seed_from_u64(0x51C0_0006);
     let indices: Vec<usize> = (0..256).map(|_| rng.random_range(0..input.len())).collect();
     bencher

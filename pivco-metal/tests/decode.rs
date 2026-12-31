@@ -135,7 +135,7 @@ fn modes_tails_and_sliced_columns(device: &MetalDevice) -> Result<()> {
             let data: Vec<u8> = (0..n)
                 .map(|i| if i % 13 == 0 { (i % 251) as u8 } else { 42 })
                 .collect();
-            let bytes = EncodedBytes::encode(&data, opts.with_segment_blocks(2))?;
+            let bytes = EncodedBytes::encode_with_options(&data, opts.with_segment_blocks(2))?;
             verify(device, bytes.as_view(), &data)?;
             if bytes.num_blocks() > 1 {
                 verify(
@@ -476,11 +476,11 @@ fn batch_includes_empty_literal_entropy_and_deep_splits(device: &MetalDevice) ->
     let flag: Vec<_> = (0..32768).map(|i| u8::from(i % 18 == 0)).collect();
     let flat: Vec<_> = (0..32768).map(|i| (i % 16) as u8).collect();
     let columns = [
-        EncodedBytes::encode(&[], ByteOptions::ph())?,
-        EncodedBytes::encode(&[65; 1031], ByteOptions::pha())?,
-        EncodedBytes::encode(&flag, ByteOptions::pha())?,
+        EncodedBytes::encode_with_options(&[], ByteOptions::ph())?,
+        EncodedBytes::encode_with_options(&[65; 1031], ByteOptions::pha())?,
+        EncodedBytes::encode_with_options(&flag, ByteOptions::pha())?,
         cpu_reference::encode(&deep, tree, ByteOptions::ph())?,
-        EncodedBytes::encode(&flat, ByteOptions::ph())?,
+        EncodedBytes::encode_with_options(&flat, ByteOptions::ph())?,
     ];
     let views = columns.each_ref().map(EncodedBytes::as_view);
     for view in views {
@@ -513,9 +513,9 @@ fn batch_includes_empty_literal_entropy_and_deep_splits(device: &MetalDevice) ->
 fn restage_batches_can_grow_shrink_and_change_routes(device: &MetalDevice) -> Result<()> {
     let flags: Vec<_> = (0..65541).map(|i| u8::from(i % 43 < 2)).collect();
     let text: Vec<_> = (0..42003).map(|i| (i % 7) as u8).collect();
-    let a = EncodedBytes::encode(&flags, ByteOptions::pha())?;
-    let b = EncodedBytes::encode(&text, ByteOptions::ph().with_allow_flat(false))?;
-    let literal = EncodedBytes::encode(&[99; 17], ByteOptions::ph())?;
+    let a = EncodedBytes::encode_with_options(&flags, ByteOptions::pha())?;
+    let b = EncodedBytes::encode_with_options(&text, ByteOptions::ph().with_allow_flat(false))?;
+    let literal = EncodedBytes::encode_with_options(&[99; 17], ByteOptions::ph())?;
     let (a, b, c) = (a.as_view(), b.as_view(), literal.as_view());
     let mut decoder = device.prepare_batch(&[])?;
     for views in [&[c][..], &[a, b, c], &[c, b, a], &[b], &[], &[a]] {

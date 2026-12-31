@@ -173,7 +173,7 @@ fn test_view_from_parts_matches_encoded_bytes() -> Result<()> {
     ];
     for opts in modes {
         for input in &inputs {
-            let enc = EncodedBytes::encode(input, opts)?;
+            let enc = EncodedBytes::encode_with_options(input, opts)?;
             let parts = enc.clone().into_parts();
             assert_view_matches(&parts.try_view()?, &enc, input)?;
             assert_view_matches(&enc.as_view(), &enc, input)?;
@@ -202,7 +202,7 @@ fn shallow_decode_into_exact_output() -> Result<()> {
     ] {
         for len in [block, block + 1, 2 * block - 1, 2 * block] {
             let input: Vec<_> = alphabet.iter().copied().cycle().take(len).collect();
-            let encoded = EncodedBytes::encode(&input, opts)?;
+            let encoded = EncodedBytes::encode_with_options(&input, opts)?;
             let mut out = vec![0xFF; len];
             encoded.as_view().decode_into(&mut out)?;
             assert_eq!(out, input);
@@ -222,7 +222,7 @@ fn test_view_over_segmented_trees() -> Result<()> {
         ByteOptions::op_pha(),
     ] {
         let opts = opts.with_segment_blocks(4);
-        let enc = EncodedBytes::encode(&input, opts)?;
+        let enc = EncodedBytes::encode_with_options(&input, opts)?;
         assert!(enc.trees().len() > 1, "{} trees", enc.trees().len());
         assert_eq!(enc.block_trees_le().len(), 2 * enc.num_blocks());
         let parts = enc.clone().into_parts();
@@ -256,7 +256,7 @@ fn test_view_over_segmented_trees() -> Result<()> {
 #[test]
 fn moving_parts_and_slicing_views_preserves_allocations() -> Result<()> {
     let input = b"ab".repeat(3 * BYTE_BLOCK_SIZE / 2);
-    let enc = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    let enc = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
     let ptrs = (
         enc.trees().as_ptr(),
         enc.block_offsets_le().as_ptr(),
@@ -291,7 +291,7 @@ fn moving_parts_and_slicing_views_preserves_allocations() -> Result<()> {
     let mut ws = DecodeWorkspace::empty();
     tail.decode_into_with_workspace(&mut ws, &mut out)?;
     assert_eq!(out, input[BYTE_BLOCK_SIZE..]);
-    let opts = ByteOptions::ph();
+    let opts = crate::Strategy::Balanced;
     let next = EncodedBytes::encode_in(&input[..2 * BYTE_BLOCK_SIZE], opts, parts)?;
     assert_eq!(next.block_offsets_le().as_ptr(), ptrs.1);
     assert_eq!(next.headers().as_ptr(), ptrs.2);
@@ -309,7 +309,7 @@ fn moving_parts_and_slicing_views_preserves_allocations() -> Result<()> {
 #[test]
 fn separate_buffers_allow_independent_origins_and_alignment() -> Result<()> {
     let input = skewed(1000, 5);
-    let enc = EncodedBytes::encode(&input, ByteOptions::pha())?;
+    let enc = EncodedBytes::encode_with_options(&input, ByteOptions::pha())?;
     let mut headers = vec![0xee; 3];
     headers.extend_from_slice(enc.headers());
     headers.extend_from_slice(&[0xee; 2]);
@@ -338,7 +338,7 @@ fn separate_buffers_allow_independent_origins_and_alignment() -> Result<()> {
 fn test_view_rejects_malformed_parts() -> Result<()> {
     // Each block contributes one header and 4096 body bytes.
     let input = b"ab".repeat(4 * BYTE_BLOCK_SIZE);
-    let enc = EncodedBytes::encode(&input, ByteOptions::ph())?;
+    let enc = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
     let p = enc.clone().into_parts();
     let nb = enc.num_blocks();
     let valid = |len, trees: &[PivcoTree], bt: &[u8], off: &[u8], pl: &[u8]| {
@@ -429,7 +429,7 @@ fn parsed_tail_slices_keep_absolute_offsets() -> Result<()> {
         b"abcd".repeat(8193),
         segmented(),
     ] {
-        let encoded = EncodedBytes::encode(&input, opts)?;
+        let encoded = EncodedBytes::encode_with_options(&input, opts)?;
         let wire = encoded.to_bytes()?;
         assert_eq!(EncodedBytes::from_bytes(&wire)?, encoded);
         assert_eq!(crate::decompress_bytes(&wire)?, input);

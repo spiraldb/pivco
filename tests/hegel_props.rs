@@ -582,7 +582,8 @@ fn prop_bytes_root_only_predicate_and_unaligned_tails(tc: TestCase) {
         _ => ByteOptions::op_pha(),
     };
 
-    let enc = EncodedBytes::encode(&data, opts).expect("EncodedBytes::encode should succeed");
+    let enc = EncodedBytes::encode_with_options(&data, opts)
+        .expect("EncodedBytes::encode should succeed");
     let mut ws = DecodeWorkspace::empty();
     let mut buf = vec![0xFFu8; data.len().div_ceil(8)];
 
@@ -1189,7 +1190,8 @@ fn prop_tree_order_preserving_dp_optimal_and_beats_greedy(tc: TestCase) {
         decompress_bytes(&wire).expect("decompress_bytes should succeed"),
         sample
     );
-    let enc = EncodedBytes::encode(&sample, opts).expect("EncodedBytes::encode should succeed");
+    let enc = EncodedBytes::encode_with_options(&sample, opts)
+        .expect("EncodedBytes::encode should succeed");
     for t in enc.trees() {
         let min_d = min_depth_for_leaves(t.rank_to_sym().len());
         let cap = md_opt.max(min_d);

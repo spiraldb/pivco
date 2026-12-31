@@ -18,7 +18,7 @@ fn graph_joins_each_column_and_reuses_decoders() -> Result<()> {
     let mut decoders = input
         .iter()
         .map(|data| {
-            let encoded = EncodedBytes::encode(data, ByteOptions::pha())?;
+            let encoded = EncodedBytes::encode_with_options(data, ByteOptions::pha())?;
             CudaDecoder::new(encoded.as_view())
         })
         .collect::<Result<Vec<_>>>()?;

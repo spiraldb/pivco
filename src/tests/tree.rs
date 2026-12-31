@@ -361,7 +361,7 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         );
         assert_eq!(decoded, mixed);
 
-        let enc = crate::EncodedBytes::encode(&mixed, opts)?;
+        let enc = crate::EncodedBytes::encode_with_options(&mixed, opts)?;
         let (est_bits, is_op) =
             crate::estimate_byte_compressed_bits(&mixed_counts, mixed.len(), opts)?;
         assert_eq!(is_op, enc.tree().is_order_preserving());
