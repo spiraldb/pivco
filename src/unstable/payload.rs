@@ -51,6 +51,8 @@ codecs! {
     /// Lagged XOR residuals under byte masks.
     Xor = 0x40 => xor,
     // Try small alphabets before models with context tables.
+    /// Eight-lane bit-context tANS for regions of at least 128 bytes.
+    K2 = 0x41 => k2,
     // Put full byte codebooks last so earlier wins tighten their byte budget.
 }
 

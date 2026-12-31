@@ -66,6 +66,11 @@ holds exactly that many payload bytes.
 The [codec registry](../src/unstable/payload.rs) defines the accepted tags
 and selection order. Each tag has a single interpretation across node types.
 
+## K2 (`0x41`)
+
+Four two-bit probability indices describe the contexts. Eight byte lanes
+share a reverse bitstream with eight 10-bit states and a stop bit.
+
 ## Lagged XOR (`0x40`)
 
 The bit lag, optional group bitmap, literal masks and residuals reconstruct

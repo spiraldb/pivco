@@ -17,6 +17,7 @@
 
 mod payload;
 
+mod k2;
 #[cfg(test)]
 mod tests;
 
