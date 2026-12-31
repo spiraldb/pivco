@@ -30,6 +30,13 @@ pub(crate) struct Plan {
     pub(crate) search: Option<Search>,
 }
 
+impl Plan {
+    pub(crate) fn single_tree(mut self) -> Self {
+        self.options = self.options.with_segment_blocks(0);
+        self
+    }
+}
+
 impl Strategy {
     #[inline]
     pub(crate) fn plan(self, version: FormatVersion) -> Plan {

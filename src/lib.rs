@@ -8,6 +8,7 @@
 //!
 //! Use [`compress`] with a [`Strategy`] to write a standalone container, and
 //! [`decompress`] to read one. A [`Compressor`] reuses scratch across calls.
+//! A [`CompressionTree`] is immutable and can be shared by several compressors.
 //!
 //! ```
 //! use pivco::{compress, decompress, Strategy};
@@ -110,6 +111,7 @@ mod bytes;
 #[cfg(feature = "candidates")]
 pub mod candidates;
 mod codec;
+mod compression_tree;
 mod compressor;
 pub mod cost;
 mod error;
@@ -137,7 +139,6 @@ pub use bytes::ByteParts;
 pub use bytes::BytePredicate;
 pub use bytes::BytesView;
 pub use bytes::EncodedBytes;
-pub use bytes::TreeCache;
 pub use bytes::compress_bytes;
 pub use bytes::compress_bytes_into;
 pub use bytes::decode_symbol_at;
@@ -149,6 +150,7 @@ pub use bytes::estimate_byte_compressed_bits;
 pub use codec::ByteBlock;
 pub use codec::DecodeWorkspace;
 pub use codec::RankPredicate;
+pub use compression_tree::CompressionTree;
 pub use compressor::{Compressor, compress};
 pub use error::Error;
 pub use error::Result;

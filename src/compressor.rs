@@ -3,7 +3,10 @@
 
 //! Public entry points. Scratch belongs to the compressor, while tree and
 //! output ownership are independent of the compressor and its lifetime.
-use crate::{ByteEncoder, ByteParts, EncodedBytes, FormatVersion, Result, Strategy};
+use crate::{
+    ByteEncoder, ByteOptions, ByteParts, CompressionTree, EncodedBytes, FormatVersion, Result,
+    Strategy,
+};
 use alloc::vec::Vec;
 
 /// Compress one independent byte container.
@@ -71,6 +74,90 @@ impl Compressor {
         } else {
             self.encoder.compress_into(input, plan.options, out)
         }
+    }
+
+    /// Fit without retaining an output container.
+    pub fn fit_tree(&mut self, input: &[u8], strategy: Strategy) -> Result<CompressionTree> {
+        self.fit(input, strategy, None)
+    }
+
+    /// Produce a single-tree stream and return its fitted tree. A single
+    /// tree can give different output from ordinary segmented compression.
+    ///
+    /// ```
+    /// use pivco::{Compressor, Error, Strategy, decompress};
+    ///
+    /// let mut compressor = Compressor::new();
+    /// let (_, tree) = compressor.compress_and_fit(b"banana", Strategy::Balanced)?;
+    /// let mut out = Vec::new();
+    /// let next = b"bandana";
+    /// match compressor.compress_with_tree_into(next, &tree, &mut out) {
+    ///     Err(Error::MissingSymbol { .. }) => {
+    ///         compressor.compress_into(next, Strategy::Balanced, &mut out)?;
+    ///     }
+    ///     result => result?,
+    /// }
+    /// assert_eq!(decompress(&out)?, next);
+    /// # Ok::<(), pivco::Error>(())
+    /// ```
+    pub fn compress_and_fit(
+        &mut self,
+        input: &[u8],
+        strategy: Strategy,
+    ) -> Result<(Vec<u8>, CompressionTree)> {
+        let mut out = Vec::new();
+        let tree = self.fit(input, strategy, Some(&mut out))?;
+        Ok((out, tree))
+    }
+
+    fn fit(
+        &mut self,
+        input: &[u8],
+        strategy: Strategy,
+        out: Option<&mut Vec<u8>>,
+    ) -> Result<CompressionTree> {
+        let plan = strategy.plan(self.version).single_tree();
+        let (tree, options) = if let Some(search) = plan.search {
+            // Reuse encoder scratch across candidates and retain the winning
+            // container. Only its single tree needs to be read back.
+            let (choice, winner) = search.wire(input, plan.options, |opts, buf| {
+                self.encoder.compress_into(input, opts, buf)
+            })?;
+            let mut trees = Vec::new();
+            crate::BytesView::parse(&winner, &mut trees)?;
+            debug_assert_eq!(trees.len(), 1);
+            let tree = trees.swap_remove(0);
+            if let Some(wire) = out {
+                *wire = winner;
+            }
+            (tree, choice.options)
+        } else {
+            let tree = self.encoder.fit_single(input, plan.options)?;
+            if let Some(wire) = out {
+                self.encoder
+                    .compress_with_tree_into(input, &tree, plan.options, wire)?;
+            }
+            (tree, plan.options)
+        };
+        Ok(CompressionTree {
+            tree,
+            pha: options.pha_enabled,
+        })
+    }
+
+    /// Append a container using exactly this tree. A missing byte returns
+    /// [`crate::Error::MissingSymbol`] and leaves `out` unchanged. No retry is implicit.
+    pub fn compress_with_tree_into(
+        &mut self,
+        input: &[u8],
+        tree: &CompressionTree,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let opts = ByteOptions::ph()
+            .with_pha(tree.pha)
+            .with_version(self.version);
+        self.encoder
+            .compress_with_tree_into(input, &tree.tree, opts, out)
     }
 }
 

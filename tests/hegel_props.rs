@@ -27,13 +27,15 @@ use pivco::MAX_SYMBOLS;
 use pivco::PivcoTree;
 use pivco::PivcoTreeMode;
 use pivco::ShallowDepth;
-use pivco::TreeCache;
+#[path = "../examples/support/tree_cache.rs"]
+mod tree_cache;
 use pivco::accumulate_histogram;
 use pivco::compress_bytes;
 use pivco::decompress_bytes;
 use pivco::decompressed_len;
 use pivco::histogram;
 use pivco::inspect;
+use tree_cache::TreeCache;
 
 /// Default property-test case count when `HEGEL_TEST_CASES` is unset.
 const DEFAULT_TEST_CASES: u64 = 30;
@@ -681,7 +683,7 @@ fn prop_bytes_reusable_tree_fallback_and_tree_cache(tc: TestCase) {
         1 => ByteOptions::pha(),
         _ => {
             let mut o = ByteOptions::ph();
-            o.joint_effort = JointEffort::Shallow(ShallowDepth::D2);
+            o = o.with_joint_effort(JointEffort::Shallow(ShallowDepth::D2));
             o
         }
     };
@@ -700,89 +702,31 @@ fn prop_bytes_reusable_tree_fallback_and_tree_cache(tc: TestCase) {
     );
     assert_eq!(wire, b"PRE", "failed compress_with_tree_into must truncate");
 
-    // Reuse hits on chunk0, falls back on chunk1.
-    wire.clear();
-    assert!(
-        enc.compress_with_tree_or_fallback_into(&chunk0, &strict_tree, opts, &mut wire)
-            .expect("fallback compress chunk0")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, chunk0);
-
-    wire.clear();
-    assert!(
-        !enc.compress_with_tree_or_fallback_into(&chunk1, &strict_tree, opts, &mut wire)
-            .expect("fallback compress chunk1")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, chunk1);
-
-    // Cached tree expands on chunk1 miss so a second call hits.
-    let mut cached = strict_tree;
-    wire.clear();
-    assert!(
-        !enc.compress_with_cached_tree_into(&chunk1, &mut cached, opts, &mut wire)
-            .expect("cached compress miss")
-    );
-    wire.clear();
-    assert!(
-        enc.compress_with_cached_tree_into(&chunk1, &mut cached, opts, &mut wire)
-            .expect("cached compress hit")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, chunk1);
-
-    // `cover_all_256 = true` reuses chunk0's tree on chunk1 with zero fallback.
-    let full_tree =
-        ByteEncoder::fit_tree(&chunk0, opts, true).expect("fit_tree(cover_all_256) should succeed");
-    wire.clear();
-    assert!(
-        enc.compress_with_tree_or_fallback_into(&chunk1, &full_tree, opts, &mut wire)
-            .expect("cover_all_256 compress")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, chunk1);
-
-    // Adaptive TreeCache: expands in-place on rare symbol and switches across regimes cleanly.
-    let mut cache = TreeCache::new();
-    assert!(cache.is_empty());
-    wire.clear();
-    assert!(
-        !enc.compress_with_tree_cache_into(&chunk0, &mut cache, opts, &mut wire)
-            .expect("cold start A")
-    );
-    assert_eq!(cache.len(), 1);
-    wire.clear();
-    assert!(
-        enc.compress_with_tree_cache_into(&chunk0, &mut cache, opts, &mut wire)
-            .expect("repeat A")
-    );
-    wire.clear();
-    assert!(
-        !enc.compress_with_tree_cache_into(&chunk1, &mut cache, opts, &mut wire)
-            .expect("expand A")
-    );
-    assert_eq!(cache.len(), 1);
-    wire.clear();
-    assert!(
-        !enc.compress_with_tree_cache_into(&reg_b, &mut cache, opts, &mut wire)
-            .expect("cold start B")
-    );
-    assert_eq!(cache.len(), 2);
-    wire.clear();
-    assert!(
-        enc.compress_with_tree_cache_into(&chunk1, &mut cache, opts, &mut wire)
-            .expect("warm hit A+")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, chunk1);
-    wire.clear();
-    assert!(
-        enc.compress_with_tree_cache_into(&reg_b, &mut cache, opts, &mut wire)
-            .expect("warm hit B")
-    );
-    dec.decompress_into(&wire, &mut back).expect("decompress");
-    assert_eq!(back, reg_b);
+    let mut enc = pivco::Compressor::new();
+    let strategy = match mode_idx {
+        0 => pivco::Strategy::Balanced,
+        1 => pivco::Strategy::OrderPreserving,
+        _ => pivco::Strategy::Fast,
+    };
+    let mut cache = TreeCache::new(strategy);
+    for (chunk, hit) in [
+        (&chunk0, false),
+        (&chunk0, true),
+        (&chunk1, false),
+        (&reg_b, false),
+        (&chunk1, true),
+        (&reg_b, true),
+    ] {
+        wire.clear();
+        assert_eq!(
+            cache
+                .compress_into(&mut enc, chunk, &mut wire)
+                .expect("cache"),
+            hit
+        );
+        dec.decompress_into(&wire, &mut back).expect("decompress");
+        assert_eq!(back, *chunk);
+    }
 }
 
 const fn min_depth_for_leaves(n: usize) -> u8 {

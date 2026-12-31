@@ -339,3 +339,37 @@ fn c_bytes_decode(bencher: Bencher, case: Case<u8>) {
             divan::black_box(&out);
         });
 }
+
+// Local-only streaming comparison. CI keeps the existing end-to-end cases.
+#[cfg(not(codspeed))]
+#[path = "../../examples/support/tree_cache.rs"]
+mod tree_cache;
+
+#[cfg(not(codspeed))]
+#[divan::bench(args = [false, true])]
+fn streaming(bencher: Bencher, cached: bool) {
+    use pivco::{Compressor, Strategy};
+    let inputs = byte_inputs();
+    let mut encoder = Compressor::new();
+    let mut out = Vec::new();
+    bencher
+        .counter(BytesCount::new(
+            inputs.iter().map(|i| i.data.len()).sum::<usize>(),
+        ))
+        .bench_local(|| {
+            for input in inputs {
+                let mut cache = tree_cache::TreeCache::new(Strategy::Balanced);
+                for chunk in input.data.chunks(65536) {
+                    out.clear();
+                    if cached {
+                        cache.compress_into(&mut encoder, chunk, &mut out).unwrap();
+                    } else {
+                        encoder
+                            .compress_into(chunk, Strategy::Balanced, &mut out)
+                            .unwrap();
+                    }
+                    divan::black_box(&out);
+                }
+            }
+        });
+}
