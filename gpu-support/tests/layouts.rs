@@ -4,7 +4,7 @@
 //! Layouts shared by the CUDA and Metal decoders. Each backend checks
 //! both its general and optimized paths against the supplied bytes.
 use super::cpu_reference;
-use pivco::{ByteOptions, BytesView, PivcoTree, Result, gpu::DecodePlan};
+use pivco::{BytesView, PivcoTree, Result, advanced::ByteOptions, gpu::DecodePlan};
 
 pub fn horizontal_windows_with_unaligned_blocks_and_short_tails(
     verify: impl Fn(BytesView<'_>, &[u8]) -> Result<()>,
@@ -25,7 +25,9 @@ pub fn horizontal_windows_with_unaligned_blocks_and_short_tails(
             let encoded = cpu_reference::encode(&input, tree.clone(), opts)?;
             verify(encoded.as_view(), &input)?;
             verify(
-                encoded.as_view().slice_blocks(1..encoded.num_blocks())?,
+                encoded
+                    .as_view()
+                    .slice_blocks(1..encoded.as_view().num_blocks())?,
                 &input[pivco::BYTE_BLOCK_SIZE..],
             )?;
         }
@@ -67,8 +69,10 @@ pub fn vertical_roots_children_and_horizontal_tails(
                         .any(|node| node.kind == 128 + u32::from(depth))
                 );
                 verify(encoded.as_view(), &input)?;
-                if encoded.num_blocks() > 1 {
-                    let slice = encoded.as_view().slice_blocks(1..encoded.num_blocks())?;
+                if encoded.as_view().num_blocks() > 1 {
+                    let slice = encoded
+                        .as_view()
+                        .slice_blocks(1..encoded.as_view().num_blocks())?;
                     verify(slice, &input[pivco::BYTE_BLOCK_SIZE..])?;
                 }
             }

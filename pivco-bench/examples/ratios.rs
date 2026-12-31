@@ -10,7 +10,7 @@
 
 #![allow(clippy::cast_precision_loss, clippy::unwrap_used)]
 
-use pivco::ByteOptions;
+use pivco::advanced::ByteOptions;
 use pivco_bench::byte_inputs;
 
 fn ratio(input: usize, encoded: usize) -> String {
@@ -27,10 +27,10 @@ fn main() {
     }
     for input in byte_inputs() {
         let n = input.data.len();
-        let ours_ph = pivco::compress_bytes(&input.data, ByteOptions::ph())
+        let ours_ph = pivco::advanced::compress_bytes(&input.data, ByteOptions::ph())
             .unwrap()
             .len();
-        let ours_pha = pivco::compress_bytes(&input.data, ByteOptions::pha())
+        let ours_pha = pivco::advanced::compress_bytes(&input.data, ByteOptions::pha())
             .unwrap()
             .len();
         #[cfg_attr(not(pivco_c), allow(unused_mut))]

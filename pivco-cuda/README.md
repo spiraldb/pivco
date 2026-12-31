@@ -124,7 +124,7 @@ raw bitmaps, so a single split over packed codes can run in one kernel.
 Measure the size increase before selecting it, especially for skewed data.
 
 ```rust
-use pivco::{ByteOptions, JointEffort, ShallowDepth};
+use pivco::advanced::{ByteOptions, JointEffort, ShallowDepth};
 
 let opts = ByteOptions::ph()
     .with_segment_blocks(16)

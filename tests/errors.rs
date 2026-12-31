@@ -4,7 +4,7 @@
 //! The error categories are exhaustive so downstream matches need no wildcard.
 #[cfg(test)]
 mod tests {
-    use pivco::{ByteOptions, Error, Result, compress_bytes, decompress_bytes};
+    use pivco::{Error, Result, Strategy, compress, decompress};
 
     #[test]
     fn callers_can_match_every_error() {
@@ -21,7 +21,7 @@ mod tests {
                 Error::Backend(_) => "backend",
             }
         }
-        assert_eq!(category(&decompress_bytes(b"bad").unwrap_err()), "corrupt");
+        assert_eq!(category(&decompress(b"bad").unwrap_err()), "corrupt");
     }
 
     #[test]
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn decode_errors_preserve_lengths_and_version() -> Result<()> {
-        let mut wire = compress_bytes(b"abc", ByteOptions::pha())?;
+        let mut wire = compress(b"abc", Strategy::Balanced)?;
         assert_eq!(
             pivco::decompress_bytes_into(&wire, &mut []),
             Err(Error::OutputLength {
@@ -46,7 +46,7 @@ mod tests {
         );
         wire[4] = 255;
         assert_eq!(
-            decompress_bytes(&wire),
+            decompress(&wire),
             Err(Error::UnsupportedVersion { version: 255 })
         );
         Ok(())

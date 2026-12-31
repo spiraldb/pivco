@@ -469,7 +469,7 @@ fn test_pha_block_alignment_and_rejections() -> Result<()> {
             BytePredicate::Lt(b'c'),
             BytePredicate::Gte(b'b'),
         ] {
-            let mask = enc_container.evaluate_predicate(pred)?;
+            let mask = enc_container.as_view().evaluate_predicate(pred)?;
             for (i, &b) in block.iter().enumerate() {
                 let got = ((mask[i >> 3] >> (i & 7)) & 1) != 0;
                 let want = match pred {
@@ -572,7 +572,7 @@ fn sparse_leaf_pairs_keep_dense_inspection_and_validate_indices() -> Result<()> 
             let enc = EncodedBytes::encode_with_tree(&input, tree.clone(), opts)?;
             let encoded = enc.as_view().block(0);
             assert_eq!(encoded.headers[0], marker.to_byte());
-            assert_eq!(enc.decode()?, input);
+            assert_eq!(enc.as_view().decode()?, input);
             let layout = crate::inspect::inspect_bytes(&enc.to_bytes()?);
             assert!(layout.error.is_none());
             assert_eq!(layout.blocks[0].symbols, input);

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 
 use super::cpu_reference;
-use pivco::{ByteOptions, BytesView, EncodedBytes, PivcoTree, Result, gpu::DecodePlan};
+use pivco::{BytesView, EncodedBytes, PivcoTree, Result, advanced::ByteOptions, gpu::DecodePlan};
 
 pub fn deep_tree() -> PivcoTree {
     let mut counts = [0u64; 256];
@@ -11,7 +11,7 @@ pub fn deep_tree() -> PivcoTree {
         *item = a;
         (a, b) = (b, a + b);
     }
-    let tree = PivcoTree::from_histogram(&counts, pivco::PivcoTreeMode::Huffman, false);
+    let tree = PivcoTree::from_histogram(&counts, pivco::advanced::PivcoTreeMode::Huffman, false);
     assert!(tree.max_internal_depth() >= 10);
     tree
 }
@@ -49,7 +49,8 @@ pub fn corrupt_bitmaps(
             })
             .unwrap();
         let mut wire = bytes.to_bytes()?;
-        let start = wire.len() - bytes.headers().len() - bytes.bodies().len() + node.src as usize;
+        let start = wire.len() - bytes.as_view().headers().len() - bytes.as_view().bodies().len()
+            + node.src as usize;
         match kind {
             17 => wire[start..start + 2].fill(255),
             32 => wire[start..start + 4].fill(0),

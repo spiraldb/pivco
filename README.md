@@ -128,10 +128,19 @@ walks through real encoder bytes.
 Use `Compressor::new().with_max_version(FormatVersion::V1)` to limit the writer
 to a reader's capabilities. V1 is currently the only supported wire version.
 
+## Advanced API
+
+For explicit encoder settings, use `ByteOptions`, `ByteEncoder` and `JointEffort`
+from `pivco::advanced`.
+
+For custom depth and effort, build a tree with
+`PivcoTree::from_histogram_with_options` and pass it to
+`EncodedBytes::encode_with_tree`.
+
 ## Stability & Versioning
 
 > [!WARNING]
-> **The wire format is not stable yet.** While the format is still evolving, `pivco` publishes
+> **The Rust API and wire format are unstable.** `pivco` publishes
 > SemVer prereleases (`0.1.0-unstable.1`, `0.1.0-unstable.2`, …). Any `-unstable.N` release may
 > break wire compatibility with previous `-unstable.M` releases, and Cargo will not automatically
 > upgrade across prereleases. Store only data that you can encode again from its source.

@@ -13,8 +13,9 @@ use pivco::cost::oracle::raw_decode_ns;
 use pivco::cost::{Op, Target};
 use pivco::inspect::{NodeRef, TreeNode, tree_nodes};
 use pivco::{
-    ByteEncoder, ByteOptions, BytesView, JointEffort, PivcoTree, SizeBudget, compress_bytes,
-    compress_bytes_budgeted_into, decompress_bytes_into, histogram,
+    BytesView, PivcoTree, SizeBudget, advanced::ByteEncoder, advanced::ByteOptions,
+    advanced::JointEffort, advanced::compress_bytes, advanced::compress_bytes_budgeted_into,
+    decompress_bytes_into, histogram,
 };
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -555,7 +556,7 @@ impl Column {
                 )?;
                 Ok((buf, choice))
             })?;
-            if choice.options.pha_enabled != self.pha {
+            if choice.options.pha_enabled() != self.pha {
                 return Err(format!("size-budget mode {name} left the base family").into());
             }
             verify_decode(&self.input, decoded, |out| decompress_bytes_into(&buf, out))?;
@@ -817,7 +818,10 @@ mod tests {
     use super::{Column, MAX_BATCH, PRESETS, batch_for, contexts, preset, verify_decode};
     use pivco::cost::oracle::raw_decode_ns;
     use pivco::cost::{Model, Target};
-    use pivco::{ByteOptions, BytesView, JointEffort, PivcoTree, compress_bytes, histogram};
+    use pivco::{
+        BytesView, PivcoTree, advanced::ByteOptions, advanced::JointEffort,
+        advanced::compress_bytes, histogram,
+    };
 
     #[test]
     fn contexts_name_position_and_parent() {
@@ -938,7 +942,7 @@ mod tests {
         for (&(name, pha), want) in PRESETS.iter().zip(expected) {
             let opts = preset(name).unwrap();
             assert_eq!(opts, want, "{name}");
-            assert_eq!(opts.pha_enabled, pha, "{name}");
+            assert_eq!(opts.pha_enabled(), pha, "{name}");
         }
     }
 

@@ -27,15 +27,15 @@ use divan::Bencher;
 use divan::counter::BytesCount;
 use pivco::ByteBlock;
 use pivco::ByteDecoder;
-use pivco::ByteEncoder;
-use pivco::ByteOptions;
 use pivco::BytesView;
 use pivco::EncodedBytes;
-use pivco::JointEffort;
 use pivco::MAX_CODE_LEN;
 use pivco::MAX_SYMBOLS;
 use pivco::PivcoTree;
-use pivco::PivcoTreeMode;
+use pivco::advanced::ByteEncoder;
+use pivco::advanced::ByteOptions;
+use pivco::advanced::JointEffort;
+use pivco::advanced::PivcoTreeMode;
 
 mod common;
 
@@ -682,9 +682,9 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
             let input = common::page_aligned(&data());
             let opts = ByteOptions::ph().with_segment_blocks(4);
             let mut out = Vec::new();
-            pivco::compress_bytes_into(&input, opts, &mut out).unwrap();
+            pivco::advanced::compress_bytes_into(&input, opts, &mut out).unwrap();
             assert!(
-                pivco::decompress_bytes(&out).unwrap() == *input,
+                pivco::decompress(&out).unwrap() == *input,
                 "{cell}: round trip"
             );
             let mut trees = Vec::new();
@@ -705,7 +705,8 @@ fn encode_kernels(bencher: Bencher, cell: &Cell) {
                 .counter(BytesCount::new(input.len()))
                 .bench_local(|| {
                     out.clear();
-                    pivco::compress_bytes_into(divan::black_box(&*input), opts, &mut out).unwrap();
+                    pivco::advanced::compress_bytes_into(divan::black_box(&*input), opts, &mut out)
+                        .unwrap();
                 });
         }
         Work::Fit {

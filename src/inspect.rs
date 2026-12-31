@@ -423,7 +423,7 @@ fn offset_in(whole: &[u8], part: &[u8]) -> usize {
     part.as_ptr().addr() - whole.as_ptr().addr()
 }
 
-/// Decodes a [`compress_bytes`](crate::compress_bytes) container and reports where each of its
+/// Decodes a [`compress_bytes`](crate::advanced::compress_bytes) container and reports where each of its
 /// fields lies. A malformed container is reported up to the field that failed.
 #[must_use]
 pub fn inspect_bytes(bytes: &[u8]) -> Layout {

@@ -81,7 +81,7 @@ fn first_decode_uses_one_preallocated_workspace_miri() -> Result<()> {
 #[test]
 fn segment_count_does_not_grow_the_workspace() -> Result<()> {
     // Size the decoder for just one tree, then reuse it for the largest tree directory.
-    let single = pivco::compress_bytes(b"aaaa", pivco::ByteOptions::ph())?;
+    let single = pivco::advanced::compress_bytes(b"aaaa", pivco::advanced::ByteOptions::ph())?;
     let mut decoder = counted(1, || ByteDecoder::for_container(&single))?;
     for extra in [256u16, 257, u16::MAX] {
         let mut wire = pivco::ContainerHeader {

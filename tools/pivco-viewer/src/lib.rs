@@ -14,8 +14,8 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 
 use pivco::BitmapMarker;
-use pivco::ByteOptions;
 use pivco::TreeOpcode;
+use pivco::advanced::ByteOptions;
 use pivco::inspect::Field;
 use pivco::inspect::Layout;
 use pivco::inspect::Limits;
@@ -130,7 +130,7 @@ pub unsafe extern "C" fn pv_compress_bytes(
     }
     .with_segment_blocks(segment_blocks as usize)
     .with_allow_flat(allow_flat != 0);
-    finish(pivco::compress_bytes(bytes, opts).map_err(|e| e.to_string()))
+    finish(pivco::advanced::compress_bytes(bytes, opts).map_err(|e| e.to_string()))
 }
 
 fn finish(result: Result<Vec<u8>, String>) -> u32 {
@@ -302,7 +302,7 @@ fn layout_json(layout: &Layout) -> Value {
         })
         .collect();
     json!({
-        "error": layout.error.as_ref().map(|e| e.to_string()),
+        "error": layout.error.as_ref().map(ToString::to_string),
         "regions": regions,
         "trees": trees,
         "blocks": blocks,
@@ -316,7 +316,8 @@ mod tests {
 
     #[test]
     fn abac_layout_has_bitmaps_and_separate_spans() {
-        let enc_raw = pivco::compress_bytes(b"abac", pivco::ByteOptions::ph()).unwrap();
+        let enc_raw =
+            pivco::advanced::compress_bytes(b"abac", pivco::advanced::ByteOptions::ph()).unwrap();
         let v_raw: Value = serde_json::from_str(&inspect_bytes_json(&enc_raw)).unwrap();
         assert_eq!(v_raw["error"], Value::Null);
         assert_eq!(v_raw["blocks"][0]["raw"], true);
@@ -333,7 +334,8 @@ mod tests {
         }));
 
         let input = b"abac".repeat(8);
-        let enc = pivco::compress_bytes(&input, pivco::ByteOptions::ph()).unwrap();
+        let enc =
+            pivco::advanced::compress_bytes(&input, pivco::advanced::ByteOptions::ph()).unwrap();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["raw"], false);
@@ -350,8 +352,9 @@ mod tests {
 
     #[test]
     fn two_padded_bodies_precede_unpadded_headers() {
-        let opts = pivco::ByteOptions::ph();
-        let enc = pivco::compress_bytes(&b"ab".repeat(pivco::BYTE_BLOCK_SIZE), opts).unwrap();
+        let opts = pivco::advanced::ByteOptions::ph();
+        let enc =
+            pivco::advanced::compress_bytes(&b"ab".repeat(pivco::BYTE_BLOCK_SIZE), opts).unwrap();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc)).unwrap();
         assert_eq!(v["error"], Value::Null);
         let fields: Vec<_> = v["regions"]
@@ -384,7 +387,8 @@ mod tests {
         let tree = pivco::PivcoTree::from_bytes(&[0x12, 0, 1, 2, 3]).unwrap();
         let input = [0, 1, 2, 3].repeat(64);
         let enc =
-            pivco::EncodedBytes::encode_with_tree(&input, tree, pivco::ByteOptions::ph()).unwrap();
+            pivco::EncodedBytes::encode_with_tree(&input, tree, pivco::advanced::ByteOptions::ph())
+                .unwrap();
         let v: Value = serde_json::from_str(&inspect_bytes_json(&enc.to_bytes().unwrap())).unwrap();
         assert_eq!(v["error"], Value::Null);
         assert_eq!(v["blocks"][0]["symbols"], super::hex(&input));

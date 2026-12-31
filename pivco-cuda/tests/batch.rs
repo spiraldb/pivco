@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright the Vortex contributors
 #![cfg(feature = "cuda")]
 
-use pivco::{ByteOptions, EncodedBytes, PivcoTree, Result};
+use pivco::{EncodedBytes, PivcoTree, Result, advanced::ByteOptions};
 use pivco_cuda::{CudaBatch, CudaDecoder, Kernel};
 
 #[test]

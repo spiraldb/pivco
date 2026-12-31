@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributors
 #![cfg(all(feature = "metal", target_os = "macos"))]
-use pivco::{ByteOptions, BytesView, EncodedBytes, PivcoTree, Result, gpu::DecodePlan};
+use pivco::{BytesView, EncodedBytes, PivcoTree, Result, advanced::ByteOptions, gpu::DecodePlan};
 use pivco_metal::{MetalDecoder, MetalDevice};
 
 #[path = "../../gpu-support/tests/cpu_reference.rs"]
@@ -137,10 +137,12 @@ fn modes_tails_and_sliced_columns(device: &MetalDevice) -> Result<()> {
                 .collect();
             let bytes = EncodedBytes::encode_with_options(&data, opts.with_segment_blocks(2))?;
             verify(device, bytes.as_view(), &data)?;
-            if bytes.num_blocks() > 1 {
+            if bytes.as_view().num_blocks() > 1 {
                 verify(
                     device,
-                    bytes.as_view().slice_blocks(1..bytes.num_blocks())?,
+                    bytes
+                        .as_view()
+                        .slice_blocks(1..bytes.as_view().num_blocks())?,
                     &data[pivco::BYTE_BLOCK_SIZE..],
                 )?;
             }

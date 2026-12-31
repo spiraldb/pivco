@@ -3,7 +3,7 @@
 
 #![cfg(feature = "cost")]
 
-use pivco::{ByteOptions, EncodedBytes, Result};
+use pivco::{EncodedBytes, Result, advanced::ByteOptions};
 use pivco_cuda::{CudaDecoder, Kernel};
 
 #[test]

@@ -105,6 +105,29 @@
 
 extern crate alloc;
 
+/// Low-level encoder controls for codec experiments, tooling and custom trees.
+/// Most applications should use [`crate::Strategy`] and [`crate::Compressor`].
+pub mod advanced {
+    pub use crate::budget::BudgetChoice;
+    pub use crate::budget::compress_bytes_budgeted;
+    pub use crate::budget::compress_bytes_budgeted_into;
+    pub use crate::bytes::ByteEncoder;
+    pub use crate::bytes::ByteOptions;
+    pub use crate::bytes::compress_bytes;
+    pub use crate::bytes::compress_bytes_into;
+    pub use crate::bytes::estimate_byte_compressed_bits;
+    pub use crate::joint::JointEffort;
+    pub use crate::joint::ShallowDepth;
+    pub use crate::joint::joint_optimize_lengths;
+    pub use crate::tree::PivcoTreeMode;
+}
+#[cfg(test)]
+use advanced::{
+    BudgetChoice, PivcoTreeMode, compress_bytes, compress_bytes_budgeted,
+    compress_bytes_budgeted_into, estimate_byte_compressed_bits, joint_optimize_lengths,
+};
+use advanced::{ByteEncoder, ByteOptions, JointEffort, ShallowDepth};
+
 mod bitmap_rans;
 mod budget;
 mod bytes;
@@ -127,44 +150,34 @@ mod tree;
 mod vertical;
 mod wire;
 
-pub use budget::BudgetChoice;
 pub use budget::SizeBudget;
-pub use budget::compress_bytes_budgeted;
-pub use budget::compress_bytes_budgeted_into;
 pub use bytes::BYTE_BLOCK_SIZE;
 pub use bytes::ByteDecoder;
-pub use bytes::ByteEncoder;
-pub use bytes::ByteOptions;
 pub use bytes::ByteParts;
 pub use bytes::BytePredicate;
 pub use bytes::BytesView;
 pub use bytes::EncodedBytes;
-pub use bytes::compress_bytes;
-pub use bytes::compress_bytes_into;
-pub use bytes::decode_symbol_at;
 pub use bytes::decompress_bytes as decompress;
-pub use bytes::decompress_bytes;
+pub use compression_tree::CompressionTree;
+pub use compressor::{Compressor, compress};
+pub use strategy::Strategy;
+
+pub use bytes::decode_symbol_at;
+#[cfg(test)]
+use bytes::decompress_bytes;
 pub use bytes::decompress_bytes_into;
 pub use bytes::decompressed_len;
-pub use bytes::estimate_byte_compressed_bits;
 pub use codec::ByteBlock;
 pub use codec::DecodeWorkspace;
 pub use codec::RankPredicate;
-pub use compression_tree::CompressionTree;
-pub use compressor::{Compressor, compress};
 pub use error::Error;
 pub use error::Result;
 pub use format::FormatFeatures;
 pub use format::FormatVersion;
-pub use joint::JointEffort;
-pub use joint::ShallowDepth;
-pub use joint::joint_optimize_lengths;
-pub use strategy::Strategy;
 pub use tree::EMPTY_TREE_BYTES;
 pub use tree::MAX_CODE_LEN;
 pub use tree::MAX_SYMBOLS;
 pub use tree::PivcoTree;
-pub use tree::PivcoTreeMode;
 pub use tree::accumulate_histogram;
 pub use tree::histogram;
 pub use wire::BitmapMarker;

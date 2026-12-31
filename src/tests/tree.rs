@@ -184,20 +184,41 @@ fn test_tree_max_depth_miri() {
     counts[0] = 10;
     counts[1] = 20;
     assert!(
-        PivcoTree::from_histogram_with_max_depth(&counts, PivcoTreeMode::Huffman, true, 0).is_err()
+        PivcoTree::from_histogram_with_options(
+            &counts,
+            PivcoTreeMode::Huffman,
+            true,
+            0,
+            crate::JointEffort::Plain,
+            false
+        )
+        .is_err()
     );
     assert!(
-        PivcoTree::from_histogram_with_max_depth(&counts, PivcoTreeMode::Huffman, true, 12)
-            .is_err()
+        PivcoTree::from_histogram_with_options(
+            &counts,
+            PivcoTreeMode::Huffman,
+            true,
+            12,
+            crate::JointEffort::Plain,
+            false
+        )
+        .is_err()
     );
     assert!(
         crate::compress_bytes(b"hello world", crate::ByteOptions::ph().with_max_depth(12)).is_err()
     );
     // Doubling counts want a deeper tree than allowed.
     let counts = core::array::from_fn(|i| if i < 12 { 1 << i } else { 0 });
-    let tree =
-        PivcoTree::from_histogram_with_max_depth(&counts, PivcoTreeMode::OrderPreserving, false, 5)
-            .unwrap();
+    let tree = PivcoTree::from_histogram_with_options(
+        &counts,
+        PivcoTreeMode::OrderPreserving,
+        false,
+        5,
+        crate::JointEffort::Plain,
+        false,
+    )
+    .unwrap();
     assert!(tree.is_order_preserving());
     assert_eq!(tree.code_lens().iter().max(), Some(&5));
 }
@@ -258,13 +279,15 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     let mut improved_prose = false;
     for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
         for pha in [false, true] {
-            let shaped = PivcoTree::from_histogram_with_effort(
+            let shaped = PivcoTree::from_histogram_with_options(
                 &prose,
                 PivcoTreeMode::Huffman,
                 true,
+                crate::MAX_CODE_LEN,
                 effort,
                 pha,
-            );
+            )
+            .unwrap();
             verify_kraft_and_depth(&shaped, &prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
             if shaped.internal_node_count() < plain_prose.internal_node_count()
                 || shaped.flat_leaf_count() > plain_prose.flat_leaf_count()
@@ -282,13 +305,15 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
     let mut near_flat256 = [1000u64; MAX_SYMBOLS];
     near_flat256[0] = 1005;
     near_flat256[255] = 995;
-    let shaped_256 = PivcoTree::from_histogram_with_effort(
+    let shaped_256 = PivcoTree::from_histogram_with_options(
         &near_flat256,
         PivcoTreeMode::Huffman,
         true,
+        crate::MAX_CODE_LEN,
         JointEffort::Auto,
         false,
-    );
+    )
+    .unwrap();
     verify_kraft_and_depth(&shaped_256, &near_flat256, MAX_SYMBOLS, MAX_CODE_LEN)?;
     assert_eq!(shaped_256.flat_leaf_count(), 256);
     assert_eq!(shaped_256.internal_node_count(), 0);
@@ -321,13 +346,15 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         *slot = (100_000u64 / ((i as u64) + 1)).max(1);
     }
     for effort in [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact] {
-        let tree = PivcoTree::from_histogram_with_effort(
+        let tree = PivcoTree::from_histogram_with_options(
             &all256,
             PivcoTreeMode::Huffman,
             true,
+            crate::MAX_CODE_LEN,
             effort,
             false,
-        );
+        )
+        .unwrap();
         verify_kraft_and_depth(&tree, &all256, MAX_SYMBOLS, MAX_CODE_LEN)?;
     }
 
@@ -364,10 +391,10 @@ fn test_joint_shape_kraft_bounds_and_flatter_trees() -> Result<()> {
         let enc = crate::EncodedBytes::encode_with_options(&mixed, opts)?;
         let (est_bits, is_op) =
             crate::estimate_byte_compressed_bits(&mixed_counts, mixed.len(), opts)?;
-        assert_eq!(is_op, enc.tree().is_order_preserving());
+        assert_eq!(is_op, enc.as_view().tree().is_order_preserving());
         assert!(est_bits > 0);
         if is_op {
-            let mask = enc.evaluate_predicate(BytePredicate::Lt(b'm'))?;
+            let mask = enc.as_view().evaluate_predicate(BytePredicate::Lt(b'm'))?;
             for (i, &b) in mixed.iter().enumerate() {
                 let bit = (mask[i >> 3] >> (i & 7)) & 1 != 0;
                 assert_eq!(bit, b < b'm');
@@ -431,13 +458,15 @@ fn test_joint_optimize_lengths_edge_cases_and_huge_counts() -> Result<()> {
     for (i, slot) in huge_prose[..40].iter_mut().enumerate() {
         *slot = (1u64 << 52) / ((i as u64) + 1);
     }
-    let tree = PivcoTree::from_histogram_with_effort(
+    let tree = PivcoTree::from_histogram_with_options(
         &huge_prose,
         PivcoTreeMode::Huffman,
         true,
+        crate::MAX_CODE_LEN,
         JointEffort::Exact,
         false,
-    );
+    )
+    .unwrap();
     verify_kraft_and_depth(&tree, &huge_prose, MAX_SYMBOLS, MAX_CODE_LEN)?;
     assert!(tree.code_lens()[0] < tree.code_lens()[39]);
 
@@ -487,23 +516,27 @@ fn test_zero_alloc_pivco_tree_roundtrips_all_modes_miri() -> Result<()> {
             [JointEffort::Coarse, JointEffort::Auto, JointEffort::Exact],
             &[JointEffort::Exact],
         ) {
-            let simd_tree = PivcoTree::from_histogram_with_effort(
+            let simd_tree = PivcoTree::from_histogram_with_options(
                 &counts,
                 PivcoTreeMode::Huffman,
                 true,
+                crate::MAX_CODE_LEN,
                 effort,
                 true,
-            );
+            )
+            .unwrap();
             let parsed = PivcoTree::from_bytes(&simd_tree.to_bytes())?;
             assert_eq!(simd_tree, parsed, "n_syms={n_syms}, effort={effort:?}");
             with_each_simd_level(|| {
-                let t = PivcoTree::from_histogram_with_effort(
+                let t = PivcoTree::from_histogram_with_options(
                     &counts,
                     PivcoTreeMode::Huffman,
                     true,
+                    crate::MAX_CODE_LEN,
                     effort,
                     true,
-                );
+                )
+                .unwrap();
                 assert_eq!(
                     t.code_lens(),
                     simd_tree.code_lens(),

@@ -152,9 +152,9 @@ fn measure_and_replay() {
         String::from_utf8_lossy(&run.stdout)
             .contains(&format!("{} distinct trees,", rows.len() - 1))
     );
-    let default = pivco::compress_bytes(
+    let default = pivco::advanced::compress_bytes(
         &std::fs::read(&input).unwrap(),
-        pivco::ByteOptions::default(),
+        pivco::advanced::ByteOptions::default(),
     )
     .unwrap();
     let base = rows.iter().find(|r| r["tree"] == "@default").unwrap();
@@ -233,7 +233,9 @@ fn measure_presets() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     };
-    let size = |opts: pivco::ByteOptions| pivco::compress_bytes(&data, opts).unwrap().len() as u64;
+    let size = |opts: pivco::advanced::ByteOptions| {
+        pivco::advanced::compress_bytes(&data, opts).unwrap().len() as u64
+    };
 
     // A ph run times only ph-family streams, and never takes a pha preset as floor or reference.
     let ph = dir.join("ph.jsonl");
@@ -272,10 +274,16 @@ fn measure_presets() {
             .as_u64()
             .unwrap()
     };
-    assert_eq!(bytes(&ph_rows, "@ph"), size(pivco::ByteOptions::ph()));
-    assert_eq!(bytes(&ph_rows, "@fast"), size(pivco::ByteOptions::fast()));
-    let pha_size = size(pivco::ByteOptions::pha());
-    assert_ne!(pha_size, size(pivco::ByteOptions::ph()));
+    assert_eq!(
+        bytes(&ph_rows, "@ph"),
+        size(pivco::advanced::ByteOptions::ph())
+    );
+    assert_eq!(
+        bytes(&ph_rows, "@fast"),
+        size(pivco::advanced::ByteOptions::fast())
+    );
+    let pha_size = size(pivco::advanced::ByteOptions::pha());
+    assert_ne!(pha_size, size(pivco::advanced::ByteOptions::ph()));
 
     // Naming a preset from the other family is an error, not a silent mix.
     let run = measure_presets_run(&input, &dir.join("mixed.jsonl"), "ph", &["pha"]);
@@ -294,7 +302,10 @@ fn measure_presets() {
     assert_eq!(bytes(&pha_rows, "@pha"), pha_size);
     assert_eq!(
         bytes(&pha_rows, "@pha-exact"),
-        size(pivco::ByteOptions::pha().with_joint_effort(pivco::JointEffort::Exact))
+        size(
+            pivco::advanced::ByteOptions::pha()
+                .with_joint_effort(pivco::advanced::JointEffort::Exact)
+        )
     );
     assert!(!pha_rows.iter().any(|r| r["tree"] == "@fast-pha"));
     std::fs::remove_dir_all(dir).unwrap();
@@ -323,8 +334,8 @@ fn measure_size_budgets_per_family() {
     std::fs::write(&input, &data).unwrap();
     let target = pivco::cost::Target::detect();
     for (mode, base) in [
-        ("ph", pivco::ByteOptions::ph()),
-        ("pha", pivco::ByteOptions::pha()),
+        ("ph", pivco::advanced::ByteOptions::ph()),
+        ("pha", pivco::advanced::ByteOptions::pha()),
     ] {
         let out = dir.join(format!("{mode}.jsonl"));
         let run = oracle()
@@ -359,11 +370,13 @@ fn measure_size_budgets_per_family() {
             assert_eq!(row["mode"], mode);
             assert!(row["encode_ns"].as_f64().unwrap() > 0.);
             let mut buf = Vec::new();
-            let choice =
-                pivco::compress_bytes_budgeted_into(&data, base, budget, target, &mut buf).unwrap();
-            assert_eq!(choice.options.pha_enabled, mode == "pha");
+            let choice = pivco::advanced::compress_bytes_budgeted_into(
+                &data, base, budget, target, &mut buf,
+            )
+            .unwrap();
+            assert_eq!(choice.options.pha_enabled(), mode == "pha");
             assert_eq!(row["bytes"].as_u64(), Some(buf.len() as u64));
-            assert_eq!(pivco::decompress_bytes(&buf).unwrap(), data);
+            assert_eq!(pivco::decompress(&buf).unwrap(), data);
         }
         // The A/A copy is of the family's base preset, next to the modes.
         let copy = rows.iter().find(|r| r["tree"] == "@aa").unwrap();

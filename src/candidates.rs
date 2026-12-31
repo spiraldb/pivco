@@ -375,7 +375,7 @@ mod tests {
             let mut names = alloc::collections::BTreeSet::new();
             for candidate in candidates {
                 assert!(names.insert(candidate.name.clone()));
-                assert_eq!(candidate.encode(&data)?.decode()?, data);
+                assert_eq!(candidate.encode(&data)?.as_view().decode()?, data);
             }
         }
         Ok(())
@@ -388,7 +388,7 @@ mod tests {
             for (_, bytes) in groups(&histogram(&data)) {
                 let tree = PivcoTree::from_bytes(&bytes)?;
                 let encoded = EncodedBytes::encode_with_tree(&data, tree, ByteOptions::pha())?;
-                assert_eq!(encoded.decode()?, data);
+                assert_eq!(encoded.as_view().decode()?, data);
             }
         }
         Ok(())

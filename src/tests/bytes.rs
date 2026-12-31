@@ -44,10 +44,17 @@ fn assert_ph_block(tree: &PivcoTree, input: &[u8], expected: ByteBlock<'_>) -> R
 fn golden_containers() -> Result<()> {
     let opts = ByteOptions::ph();
     let raw = EncodedBytes::encode_with_options(b"abac", opts)?;
-    assert_eq!(raw.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
-    assert_ph_block(raw.tree(), b"abac", block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]))?;
-    assert_eq!(raw.bodies(), b"abac");
-    assert!(raw.block_offsets().eq([(0, 0), (0, 0x8000_0004)]));
+    assert_eq!(
+        raw.as_view().tree().to_bytes(),
+        [1, 0, b'a', 1, 0, b'b', 0, b'c']
+    );
+    assert_ph_block(
+        raw.as_view().tree(),
+        b"abac",
+        block(&[0, 2, 0, 0], &[0x0a, 2, 0, 0]),
+    )?;
+    assert_eq!(raw.as_view().bodies(), b"abac");
+    assert!(raw.as_view().block_offsets().eq([(0, 0), (0, 0x8000_0004)]));
 
     let repeated = b"abac".repeat(8);
     let cases: &[(&[u8], &[u8])] = &[
@@ -93,7 +100,7 @@ fn golden_containers() -> Result<()> {
         assert_eq!(encoded.to_bytes()?, wire);
         assert_eq!(crate::decompress_bytes(wire)?, input);
         for (i, &b) in input.iter().enumerate() {
-            assert_eq!(encoded.get(i)?, b);
+            assert_eq!(encoded.as_view().get(i)?, b);
         }
     }
     assert_eq!(crate::compress_bytes(b"", ByteOptions::ph())?.len(), 26);
@@ -105,23 +112,26 @@ fn golden_balanced_and_flat_blocks() -> Result<()> {
     let balanced =
         EncodedBytes::encode_with_options(b"abcd", ByteOptions::ph().with_allow_flat(false))?;
     assert_eq!(
-        balanced.tree().to_bytes(),
+        balanced.as_view().tree().to_bytes(),
         [1, 1, 0, b'a', 0, b'b', 1, 0, b'c', 0, b'd']
     );
     assert_ph_block(
-        balanced.tree(),
+        balanced.as_view().tree(),
         b"abcd",
         block(&[0, 2, 0, 0, 0], &[0x0c, 2, 2, 0]),
     )?;
 
     let flat = EncodedBytes::encode_with_options(b"abcd", ByteOptions::ph())?;
-    assert_eq!(flat.tree().to_bytes(), [2, b'a', b'b', b'c', b'd']);
-    assert_ph_block(flat.tree(), b"abcd", block(&[], &[0xe4, 0, 0, 0]))?;
+    assert_eq!(
+        flat.as_view().tree().to_bytes(),
+        [2, b'a', b'b', b'c', b'd']
+    );
+    assert_ph_block(flat.as_view().tree(), b"abcd", block(&[], &[0xe4, 0, 0, 0]))?;
     for encoded in [balanced, flat] {
-        assert_eq!(encoded.bodies(), b"abcd");
-        assert_eq!(encoded.decode()?, b"abcd");
+        assert_eq!(encoded.as_view().bodies(), b"abcd");
+        assert_eq!(encoded.as_view().decode()?, b"abcd");
         for (i, &b) in b"abcd".iter().enumerate() {
-            assert_eq!(encoded.get(i)?, b);
+            assert_eq!(encoded.as_view().get(i)?, b);
         }
     }
     Ok(())
@@ -132,27 +142,35 @@ fn golden_raw_and_header_only_blocks() -> Result<()> {
     let opts = ByteOptions::ph();
     let input = b"abacbcbcaaaa";
     let encoded = EncodedBytes::encode_with_options(input, opts)?;
-    assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 1, 0, b'b', 0, b'c']);
-    assert_ph_block(encoded.tree(), b"bcbc", block(&[2, 0], &[0x0a, 0, 0, 0]))?;
-    assert_ph_block(encoded.tree(), b"aaaa", block(&[1], &[]))?;
+    assert_eq!(
+        encoded.as_view().tree().to_bytes(),
+        [1, 0, b'a', 1, 0, b'b', 0, b'c']
+    );
+    assert_ph_block(
+        encoded.as_view().tree(),
+        b"bcbc",
+        block(&[2, 0], &[0x0a, 0, 0, 0]),
+    )?;
+    assert_ph_block(encoded.as_view().tree(), b"aaaa", block(&[1], &[]))?;
 
     let mut input = vec![b'a'; crate::BYTE_BLOCK_SIZE];
     input.extend_from_slice(b"abac");
-    let encoded = EncodedBytes::encode_with_tree(&input, encoded.tree().clone(), opts)?;
+    let encoded = EncodedBytes::encode_with_tree(&input, encoded.as_view().tree().clone(), opts)?;
     assert!(
         encoded
+            .as_view()
             .block_offsets()
             .eq([(0, 0), (1, 0), (1, 0x8000_0004)])
     );
-    assert_eq!(encoded.bodies(), b"abac");
-    assert_eq!(encoded.headers(), &[1]);
+    assert_eq!(encoded.as_view().bodies(), b"abac");
+    assert_eq!(encoded.as_view().headers(), &[1]);
     let wire = encoded.to_bytes()?;
     assert_eq!(wire.len(), 61);
     assert_eq!(encoded.serialized_len(), wire.len());
     assert_eq!(wire, encoded.to_bytes()?);
     assert_eq!(crate::decompress_bytes(&wire)?, input);
     for (i, &b) in input.iter().enumerate() {
-        assert_eq!(encoded.get(i)?, b);
+        assert_eq!(encoded.as_view().get(i)?, b);
     }
     Ok(())
 }
@@ -162,9 +180,9 @@ fn raw_selection_compares_padded_bodies_plus_exact_headers() -> Result<()> {
     // A five-byte block needs eight bytes when stored raw. The compressed form
     // costs four body bytes plus one unpadded header byte.
     let encoded = EncodedBytes::encode_with_options(b"ababa", ByteOptions::ph())?;
-    assert_eq!(encoded.compressed_bytes(), 5);
-    assert!(encoded.block_offsets().eq([(0, 0), (1, 4)]));
-    assert_eq!(encoded.decode()?, b"ababa");
+    assert_eq!(encoded.as_view().compressed_bytes(), 5);
+    assert!(encoded.as_view().block_offsets().eq([(0, 0), (1, 4)]));
+    assert_eq!(encoded.as_view().decode()?, b"ababa");
     Ok(())
 }
 
@@ -177,27 +195,27 @@ fn golden_sparse_and_rans_blocks_miri() -> Result<()> {
         .collect();
     for (input, ph_bytes) in [(sparse, 17), (rans, 257)] {
         let encoded = EncodedBytes::encode_with_options(&input, ByteOptions::pha())?;
-        assert_eq!(encoded.tree().to_bytes(), [1, 0, b'a', 0, b'b']);
+        assert_eq!(encoded.as_view().tree().to_bytes(), [1, 0, b'a', 0, b'b']);
         let ph = EncodedBytes::encode_with_options(&input, ByteOptions::ph())?;
-        assert_eq!(ph.compressed_bytes(), ph_bytes);
+        assert_eq!(ph.as_view().compressed_bytes(), ph_bytes);
         let data = encoded.as_view().block(0);
         if input.len() == 128 {
             assert_eq!(data.headers, [3, 1, 0]);
             assert_eq!(data.body, [64, 0, 0, 0]);
-            assert_eq!(encoded.headers(), data.headers);
-            assert_eq!(encoded.bodies(), data.body);
+            assert_eq!(encoded.as_view().headers(), data.headers);
+            assert_eq!(encoded.as_view().bodies(), data.body);
         } else {
             assert_eq!(data.headers, [0x83, 180, 0]);
             assert_eq!(data.body.len(), 180);
-            assert_eq!(encoded.compressed_bytes(), 183);
+            assert_eq!(encoded.as_view().compressed_bytes(), 183);
             assert_eq!(&data.body[..8], &[0x3c, 0x37, 2, 0, 0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[124..128], &[0xae, 0x4c, 0x26, 0]);
             assert_eq!(&data.body[128..132], &[0x85, 0x54, 0x85, 0x54]);
             assert_eq!(&data.body[176..], &[0x78, 0x17, 0x5a, 0x5a]);
         }
-        assert_eq!(encoded.decode()?, input);
+        assert_eq!(encoded.as_view().decode()?, input);
         for i in super::sizes(0..input.len(), &[0, 64, 127]) {
-            assert_eq!(encoded.get(i)?, input[i]);
+            assert_eq!(encoded.as_view().get(i)?, input[i]);
         }
     }
     Ok(())
@@ -226,28 +244,42 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
         ByteOptions::op_pha().with_allow_flat(false),
     ] {
         let encoded = EncodedBytes::encode_with_options(&input, opts)?;
-        assert_eq!(encoded.tree().rank_to_sym().len(), crate::MAX_SYMBOLS);
+        assert_eq!(
+            encoded.as_view().tree().rank_to_sym().len(),
+            crate::MAX_SYMBOLS
+        );
         assert_eq!(encoded.len(), input.len());
 
         // Round-trip through binary container.
         let wire = encoded.to_bytes()?;
         let reloaded = EncodedBytes::from_bytes(&wire)?;
         assert_eq!(reloaded, encoded);
-        assert_eq!(reloaded.decode()?, input);
+        assert_eq!(reloaded.as_view().decode()?, input);
 
         // Point access across the full block and its tail.
         for idx in [0, 1, 4_095, 4_096, 32_767, 32_768, input.len() - 1] {
-            assert_eq!(reloaded.get(idx)?, input[idx], "get({idx}) mismatch");
+            assert_eq!(
+                reloaded.as_view().get(idx)?,
+                input[idx],
+                "get({idx}) mismatch"
+            );
         }
 
         // Cross-block range decode.
-        assert_eq!(reloaded.decode_range(4_090, 16_390)?, &input[4_090..16_390]);
-        assert_eq!(reloaded.decode_range(100, 100)?, Vec::<u8>::new());
+        assert_eq!(
+            reloaded.as_view().decode_range(4_090, 16_390)?,
+            &input[4_090..16_390]
+        );
+        assert_eq!(reloaded.as_view().decode_range(100, 100)?, Vec::<u8>::new());
 
         // Equality pushdown works in every mode, including for symbol 255 and symbol 0.
         for target in [0u8, 127, 255] {
-            let eq_mask = reloaded.evaluate_predicate(BytePredicate::Eq(target))?;
-            let ne_mask = reloaded.evaluate_predicate(BytePredicate::NotEq(target))?;
+            let eq_mask = reloaded
+                .as_view()
+                .evaluate_predicate(BytePredicate::Eq(target))?;
+            let ne_mask = reloaded
+                .as_view()
+                .evaluate_predicate(BytePredicate::NotEq(target))?;
             for (i, &b) in input.iter().enumerate() {
                 let eq_bit = (eq_mask[i >> 3] >> (i & 7)) & 1 != 0;
                 let ne_bit = (ne_mask[i >> 3] >> (i & 7)) & 1 != 0;
@@ -257,7 +289,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
         }
 
         // Range pushdown works in OrderPreserving mode, and rejects non-OP trees cleanly.
-        if reloaded.tree().is_order_preserving() {
+        if reloaded.as_view().tree().is_order_preserving() {
             for target in [0u8, 1, 128, 254, 255] {
                 for pred in [
                     BytePredicate::Lt(target),
@@ -265,7 +297,7 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
                     BytePredicate::Gt(target),
                     BytePredicate::Gte(target),
                 ] {
-                    let mask = reloaded.evaluate_predicate(pred)?;
+                    let mask = reloaded.as_view().evaluate_predicate(pred)?;
                     for (i, &b) in input.iter().enumerate() {
                         let bit = (mask[i >> 3] >> (i & 7)) & 1 != 0;
                         let expected = match pred {
@@ -280,7 +312,12 @@ fn test_byte_codec_all_256_symbols_and_predicates() -> Result<()> {
                 }
             }
         } else {
-            assert!(reloaded.evaluate_predicate(BytePredicate::Lt(128)).is_err());
+            assert!(
+                reloaded
+                    .as_view()
+                    .evaluate_predicate(BytePredicate::Lt(128))
+                    .is_err()
+            );
         }
     }
 
@@ -466,9 +503,9 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
         ] {
             let container = crate::compress_bytes(&input, opts)?;
             let enc = EncodedBytes::from_bytes(&container)?;
-            assert_eq!(enc.decode()?, input);
+            assert_eq!(enc.as_view().decode()?, input);
 
-            let block_tree = enc.block_tree(0);
+            let block_tree = enc.as_view().block_tree(0);
             let data = enc.as_view().block(0);
             let mut decoder = ByteDecoder::for_tree(block_tree, block_len);
 
@@ -498,14 +535,25 @@ fn test_fuzz_2000_mutations_and_prefix_truncations_zero_panics() -> Result<()> {
                 }
                 let _ = crate::decompress_bytes(&bad_container);
                 if let Ok(bad_enc) = EncodedBytes::from_bytes(&bad_container) {
-                    let _ = bad_enc.decode();
+                    let _ = bad_enc.as_view().decode();
                     if !bad_enc.is_empty() {
                         let pos = iter % bad_enc.len();
-                        let _ = bad_enc.get(pos);
-                        let _ = bad_enc.evaluate_predicate(BytePredicate::Eq(b'a'));
-                        if bad_enc.trees().iter().all(PivcoTree::is_order_preserving) {
-                            let _ = bad_enc.evaluate_predicate(BytePredicate::Lt(b'm'));
-                            let _ = bad_enc.evaluate_predicate(BytePredicate::Gte(b'c'));
+                        let _ = bad_enc.as_view().get(pos);
+                        let _ = bad_enc
+                            .as_view()
+                            .evaluate_predicate(BytePredicate::Eq(b'a'));
+                        if bad_enc
+                            .as_view()
+                            .trees()
+                            .iter()
+                            .all(PivcoTree::is_order_preserving)
+                        {
+                            let _ = bad_enc
+                                .as_view()
+                                .evaluate_predicate(BytePredicate::Lt(b'm'));
+                            let _ = bad_enc
+                                .as_view()
+                                .evaluate_predicate(BytePredicate::Gte(b'c'));
                         }
                     }
                 }
@@ -564,13 +612,17 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
     ] {
         let opts = opts.with_segment_blocks(4);
         let enc = EncodedBytes::encode_with_options(&input, opts)?;
-        assert!(enc.trees().len() > 2, "{} trees", enc.trees().len());
+        assert!(
+            enc.as_view().trees().len() > 2,
+            "{} trees",
+            enc.as_view().trees().len()
+        );
 
         let wire = crate::compress_bytes(&input, opts)?;
         assert_eq!(wire, enc.to_bytes()?);
         assert_eq!(crate::decompress_bytes(&wire)?, input);
         let enc = EncodedBytes::from_bytes(&wire)?;
-        assert_eq!(enc.decode()?, input);
+        assert_eq!(enc.as_view().decode()?, input);
 
         // One decoder across a segmented stream, a single-tree stream and back.
         let single = crate::compress_bytes(&input, opts.with_segment_blocks(0))?;
@@ -593,26 +645,32 @@ fn test_segment_trees_roundtrip_through_every_api() -> Result<()> {
             (3 * block_size - 7, 4 * block_size + 9),
             (0, input.len()),
         ] {
-            assert_eq!(enc.decode_range(start, end)?, input[start..end]);
+            assert_eq!(enc.as_view().decode_range(start, end)?, input[start..end]);
             out.fill(0xA5);
-            enc.decode_range_into(start, end, &mut decoder, &mut out)?;
+            enc.as_view()
+                .decode_range_into(start, end, &mut decoder, &mut out)?;
             assert_eq!(out[..end - start], input[start..end]);
         }
         for i in (0..input.len()).step_by(97) {
-            assert_eq!(enc.get(i)?, input[i], "index {i}");
+            assert_eq!(enc.as_view().get(i)?, input[i], "index {i}");
         }
 
-        let ordered = enc.trees().iter().all(PivcoTree::is_order_preserving);
+        let ordered = enc
+            .as_view()
+            .trees()
+            .iter()
+            .all(PivcoTree::is_order_preserving);
         let mut preds = vec![BytePredicate::Eq(0), BytePredicate::NotEq(b'e')];
         if ordered {
             preds.extend([BytePredicate::Lt(b'5'), BytePredicate::Gte(b'a')]);
         }
-        let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), 0);
+        let mut ws = crate::DecodeWorkspace::for_tree(enc.as_view().tree(), 0);
         let mut reused = vec![0u8; input.len().div_ceil(8) + 3];
         for pred in preds {
-            let bits = enc.evaluate_predicate(pred)?;
+            let bits = enc.as_view().evaluate_predicate(pred)?;
             reused.fill(0xA5);
-            enc.evaluate_predicate_into(pred, &mut ws, &mut reused)?;
+            enc.as_view()
+                .evaluate_predicate_into(pred, &mut ws, &mut reused)?;
             assert_eq!(reused[..bits.len()], bits, "{pred:?} into a reused buffer");
             let want: Vec<u8> = input
                 .chunks(8)
@@ -641,8 +699,8 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
     let opts = ByteOptions::ph().with_segment_blocks(4);
     let enc = EncodedBytes::encode_with_options(&input, opts)?;
     let wire = enc.to_bytes()?;
-    let num_trees = enc.trees().len();
-    let num_blocks = enc.num_blocks();
+    let num_trees = enc.as_view().trees().len();
+    let num_blocks = enc.as_view().num_blocks();
 
     // Walk past the trees to locate the block tree indices (which precede any `offsets_pad`).
     let header = crate::ContainerHeader::parse(&wire)?;
@@ -654,7 +712,7 @@ fn test_segment_trees_reject_bad_tree_indices() -> Result<()> {
         pos += 2 + extra_len;
     }
     let idx_end = pos + 2 * num_blocks;
-    let offsets_start = wire.len() - enc.compressed_bytes() - 8 * (num_blocks + 1);
+    let offsets_start = wire.len() - enc.as_view().compressed_bytes() - 8 * (num_blocks + 1);
     assert_eq!((idx_end + 3) & !3, offsets_start);
 
     let last_index = idx_end - 2;
@@ -876,7 +934,7 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
         ByteOptions::op_ph().with_segment_blocks(3),
     ] {
         let enc = EncodedBytes::encode_with_options(&data, opts)?;
-        let mut ws = crate::DecodeWorkspace::for_tree(enc.tree(), crate::BYTE_BLOCK_SIZE);
+        let mut ws = crate::DecodeWorkspace::for_tree(enc.as_view().tree(), crate::BYTE_BLOCK_SIZE);
         let out_bytes = data.len().div_ceil(8);
         for pred in [
             BytePredicate::Eq(b'a'),
@@ -884,9 +942,10 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
             BytePredicate::Eq(b'c'),
             BytePredicate::NotEq(b'x'), // absent symbol -> all Const(true)
         ] {
-            let expected = enc.evaluate_predicate(pred)?;
+            let expected = enc.as_view().evaluate_predicate(pred)?;
             let mut buf = vec![0xAAu8; out_bytes + 5];
-            enc.evaluate_predicate_into(pred, &mut ws, &mut buf)?;
+            enc.as_view()
+                .evaluate_predicate_into(pred, &mut ws, &mut buf)?;
             assert_eq!(&buf[..out_bytes], &expected[..]);
             assert_eq!(&buf[out_bytes..], &[0xAAu8; 5]);
             // Trailing bits above `data.len()` must be cleared to 0.
@@ -896,14 +955,16 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
             }
         }
         if opts.tree_mode == PivcoTreeMode::OrderPreserving {
-            let expected_lt = enc.evaluate_predicate(BytePredicate::Lt(b'd'))?;
+            let expected_lt = enc.as_view().evaluate_predicate(BytePredicate::Lt(b'd'))?;
             let mut buf = vec![0xFFu8; out_bytes];
-            enc.evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)?;
+            enc.as_view()
+                .evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)?;
             assert_eq!(buf, expected_lt);
         } else {
             let mut buf = vec![0u8; out_bytes];
             assert!(
-                enc.evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)
+                enc.as_view()
+                    .evaluate_predicate_into(BytePredicate::Lt(b'd'), &mut ws, &mut buf)
                     .is_err()
             );
         }
@@ -911,38 +972,48 @@ fn test_unaligned_tail_packed_bits_and_into_bounds_miri() -> Result<()> {
         // Short predicate output buffer is rejected without panicking.
         let mut short = vec![0u8; out_bytes - 1];
         assert!(
-            enc.evaluate_predicate_into(BytePredicate::Eq(b'a'), &mut ws, &mut short)
+            enc.as_view()
+                .evaluate_predicate_into(BytePredicate::Eq(b'a'), &mut ws, &mut short)
                 .is_err()
         );
 
         // `decode_range_into`: unaligned spans, empty spans, short output, and OOB ranges.
         let mut dec = ByteDecoder::new();
         let mut range_buf = vec![0xEEu8; 50];
-        enc.decode_range_into(5, 48, &mut dec, &mut range_buf)?;
+        enc.as_view()
+            .decode_range_into(5, 48, &mut dec, &mut range_buf)?;
         assert_eq!(&range_buf[..43], &data[5..48]);
         assert_eq!(&range_buf[43..], &[0xEEu8; 7]);
-        enc.decode_range_into(0, 0, &mut dec, &mut [])?;
-        enc.decode_range_into(data.len(), data.len(), &mut dec, &mut [])?;
+        enc.as_view().decode_range_into(0, 0, &mut dec, &mut [])?;
+        enc.as_view()
+            .decode_range_into(data.len(), data.len(), &mut dec, &mut [])?;
         assert!(
-            enc.decode_range_into(0, 10, &mut dec, &mut [0u8; 9])
+            enc.as_view()
+                .decode_range_into(0, 10, &mut dec, &mut [0u8; 9])
                 .is_err()
         );
         assert!(
-            enc.decode_range_into(10, 9, &mut dec, &mut range_buf)
+            enc.as_view()
+                .decode_range_into(10, 9, &mut dec, &mut range_buf)
                 .is_err()
         );
         assert!(
-            enc.decode_range_into(0, data.len() + 1, &mut dec, &mut vec![0u8; data.len() + 1])
+            enc.as_view()
+                .decode_range_into(0, data.len() + 1, &mut dec, &mut vec![0u8; data.len() + 1])
                 .is_err()
         );
     }
 
     // Empty container `evaluate_predicate_into` and `decode_range_into`.
     let empty_ph = EncodedBytes::encode_with_options(&[], ByteOptions::ph())?;
-    let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.tree(), 1);
-    empty_ph.evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
+    let mut ws = crate::DecodeWorkspace::for_tree(empty_ph.as_view().tree(), 1);
+    empty_ph
+        .as_view()
+        .evaluate_predicate_into(BytePredicate::Eq(0), &mut ws, &mut [])?;
     let mut dec = ByteDecoder::new();
-    empty_ph.decode_range_into(0, 0, &mut dec, &mut [])?;
+    empty_ph
+        .as_view()
+        .decode_range_into(0, 0, &mut dec, &mut [])?;
     Ok(())
 }
 
@@ -1071,7 +1142,7 @@ fn test_packed_bits_push_packed_bits_alignment_and_inverted_tails() -> Result<()
                 let uninit = unsafe {
                     &mut *(core::ptr::from_mut(out.as_mut_slice()) as *mut [MaybeUninit<u8>])
                 };
-                let mut bits = crate::bytes::PackedBits::new(uninit);
+                let mut bits = crate::codec::PackedBits::new(uninit);
                 bits.push_bytes01(crate::simd::level(), &prefix_bits, false);
                 bits.push_packed_bits(&bm, n, invert);
                 bits.finish()?;
@@ -1113,7 +1184,9 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
 
         let ok = vec![b'a'; crate::BYTE_BLOCK_SIZE + 100];
         assert_eq!(
-            EncodedBytes::encode_with_tree(&ok, single.clone(), opts)?.decode()?,
+            EncodedBytes::encode_with_tree(&ok, single.clone(), opts)?
+                .as_view()
+                .decode()?,
             ok
         );
     }
@@ -1130,7 +1203,9 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
             .map(|i| if i % 3 == 0 { b'b' } else { b'a' })
             .collect();
         assert_eq!(
-            EncodedBytes::encode_with_tree(&ok, two_leaf.clone(), opts)?.decode()?,
+            EncodedBytes::encode_with_tree(&ok, two_leaf.clone(), opts)?
+                .as_view()
+                .decode()?,
             ok
         );
     }
@@ -1160,7 +1235,9 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
 
         let ok = vec![present; crate::BYTE_BLOCK_SIZE + 128];
         assert_eq!(
-            EncodedBytes::encode_with_tree(&ok, flat_tree, ByteOptions::ph())?.decode()?,
+            EncodedBytes::encode_with_tree(&ok, flat_tree, ByteOptions::ph())?
+                .as_view()
+                .decode()?,
             ok
         );
     }
@@ -1180,7 +1257,9 @@ fn test_encode_with_tree_rejects_missing_symbols() -> Result<()> {
             .map(|i| b"abc"[i % 3])
             .collect();
         assert_eq!(
-            EncodedBytes::encode_with_tree(&ok, general.clone(), opts)?.decode()?,
+            EncodedBytes::encode_with_tree(&ok, general.clone(), opts)?
+                .as_view()
+                .decode()?,
             ok
         );
     }
@@ -1389,9 +1468,9 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
         let input = [sym; 64];
         let enc = EncodedBytes::encode_with_tree(&input, PivcoTree::from_bytes(&tree)?, opts)?;
         let wire = enc.to_bytes()?;
-        assert_eq!(enc.decode()?, input);
+        assert_eq!(enc.as_view().decode()?, input);
         assert_eq!(crate::decompress_bytes(&wire)?, input);
-        assert!(enc.block_offsets().eq([(0, 0), (1, 0)]));
+        assert!(enc.as_view().block_offsets().eq([(0, 0), (1, 0)]));
         let marker = wire.len() - 1;
         for byte in [wrong, 0xff] {
             let mut bad = wire.clone();
@@ -1404,7 +1483,7 @@ fn constant_blocks_require_a_single_route_to_a_leaf() -> Result<()> {
         extra[marker - 8] = 2;
         extra.push(1);
         let malformed = EncodedBytes::from_bytes(&extra)?;
-        assert!(malformed.decode().is_err());
+        assert!(malformed.as_view().decode().is_err());
         assert!(crate::decompress_bytes(&extra).is_err());
     }
     Ok(())
@@ -1514,23 +1593,26 @@ fn vertical_flat_tiles_and_tails() -> Result<()> {
                     .collect();
                 let h = EncodedBytes::encode_with_tree(&x, horizontal.clone(), opts)?;
                 let v = EncodedBytes::encode_with_tree(&x, tree.clone(), opts)?;
-                assert_eq!(h.block_offsets_le(), v.block_offsets_le());
+                assert_eq!(
+                    h.as_view().block_offsets_le(),
+                    v.as_view().block_offsets_le()
+                );
                 if n < tile {
-                    assert_eq!(h.headers(), v.headers());
-                    assert_eq!(h.bodies(), v.bodies());
+                    assert_eq!(h.as_view().headers(), v.as_view().headers());
+                    assert_eq!(h.as_view().bodies(), v.as_view().bodies());
                 }
                 let wire = v.to_bytes()?;
                 let parsed = EncodedBytes::from_bytes(&wire)?;
-                assert_eq!(parsed.tree().to_bytes(), meta);
-                assert_eq!(parsed.decode()?, x);
+                assert_eq!(parsed.as_view().tree().to_bytes(), meta);
+                assert_eq!(parsed.as_view().decode()?, x);
                 assert_eq!(crate::decompress_bytes(&wire)?, x);
                 for (i, &symbol) in x.iter().enumerate() {
-                    assert_eq!(parsed.get(i)?, symbol);
+                    assert_eq!(parsed.as_view().get(i)?, symbol);
                 }
                 for pred in [BytePredicate::Eq(1), BytePredicate::Lt(3)] {
                     assert_eq!(
-                        parsed.evaluate_predicate(pred)?,
-                        h.evaluate_predicate(pred)?
+                        parsed.as_view().evaluate_predicate(pred)?,
+                        h.as_view().evaluate_predicate(pred)?
                     );
                 }
             }
@@ -1556,9 +1638,9 @@ fn vertical_three_bit_wire_order() -> Result<()> {
     expected[128] = 0x1f;
     expected[192..194].copy_from_slice(&[0xd1, 1]);
     let encoded = EncodedBytes::encode_with_tree(&input, tree, ByteOptions::ph())?;
-    assert_eq!(encoded.headers(), []);
-    assert_eq!(encoded.bodies(), expected);
-    assert_eq!(encoded.decode()?, input);
+    assert_eq!(encoded.as_view().headers(), [0_u8; 0]);
+    assert_eq!(encoded.as_view().bodies(), expected);
+    assert_eq!(encoded.as_view().decode()?, input);
     Ok(())
 }
 
@@ -1623,35 +1705,38 @@ fn automatic_vertical_layout_respects_tile_budget() -> Result<()> {
         .collect();
     let opts = ByteOptions::pha().with_segment_blocks(0);
     let large = EncodedBytes::encode_with_options(&input, opts)?;
-    let mut horizontal = large.tree().to_bytes();
+    let mut horizontal = large.as_view().tree().to_bytes();
     assert_eq!(horizontal[3], 0x13);
     horizontal[3] = 3;
     let fixed = PivcoTree::from_bytes(&horizontal)?;
     let forced = EncodedBytes::encode_with_tree(&input, fixed, opts)?;
-    assert_eq!(forced.tree().to_bytes(), horizontal);
+    assert_eq!(forced.as_view().tree().to_bytes(), horizontal);
     assert_eq!(large.serialized_len(), forced.serialized_len());
-    assert_eq!(large.block_offsets_le(), forced.block_offsets_le());
-    assert_eq!(large.headers(), forced.headers());
-    for b in 0..large.num_blocks() {
+    assert_eq!(
+        large.as_view().block_offsets_le(),
+        forced.as_view().block_offsets_le()
+    );
+    assert_eq!(large.as_view().headers(), forced.as_view().headers());
+    for b in 0..large.as_view().num_blocks() {
         assert_ne!(
             large.as_view().block(b).body,
             forced.as_view().block(b).body,
             "identical vertical and horizontal payloads in block {b}"
         );
     }
-    assert_eq!(forced.decode()?, input);
+    assert_eq!(forced.as_view().decode()?, input);
 
     // Give the second segment a disjoint alphabet so it needs a local tree.
     let mut segments = input.clone();
     segments.extend(input.iter().map(|s| s + 16));
     let segmented = EncodedBytes::encode_with_options(&segments, opts.with_segment_blocks(1))?;
-    assert!(segmented.trees().len() > 1);
+    assert!(segmented.as_view().trees().len() > 1);
     assert!(
-        segmented.trees()[1..]
+        segmented.as_view().trees()[1..]
             .iter()
-            .any(|tree| tree == large.tree())
+            .any(|tree| tree == large.as_view().tree())
     );
-    assert_eq!(segmented.decode()?, segments);
+    assert_eq!(segmented.as_view().decode()?, segments);
 
     Ok(())
 }
@@ -1749,9 +1834,9 @@ fn mixed_horizontal_and_vertical_children() -> Result<()> {
     let wire = v.to_bytes()?;
     assert_eq!(crate::decompress_bytes(&wire)?, x);
     assert!(crate::inspect::inspect_bytes(&wire).error.is_none());
-    let pred = v.evaluate_predicate(BytePredicate::Eq(5))?;
+    let pred = v.as_view().evaluate_predicate(BytePredicate::Eq(5))?;
     for (i, &symbol) in x.iter().enumerate() {
-        assert_eq!(v.get(i)?, symbol);
+        assert_eq!(v.as_view().get(i)?, symbol);
         assert_eq!(pred[i / 8] >> (i % 8) & 1, u8::from(symbol == 5));
     }
     assert!(PivcoTree::from_bytes(&meta[..meta.len() - 1]).is_err());
