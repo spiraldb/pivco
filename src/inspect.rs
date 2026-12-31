@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use crate::Error;
 use crate::FormatFeatures;
+use crate::FormatVersion;
 use crate::PivcoTree;
 use crate::Result;
 use crate::bytes::ContainerView;
@@ -427,7 +428,13 @@ fn offset_in(whole: &[u8], part: &[u8]) -> usize {
 /// fields lies. A malformed container is reported up to the field that failed.
 #[must_use]
 pub fn inspect_bytes(bytes: &[u8]) -> Layout {
-    inspect_bytes_limited(bytes, Limits::NONE)
+    inspect_bytes_with_max_version(bytes, FormatVersion::LATEST)
+}
+
+/// Like [`inspect_bytes`], accepting containers up to `max_version`.
+#[must_use]
+pub fn inspect_bytes_with_max_version(bytes: &[u8], max_version: FormatVersion) -> Layout {
+    inspect_bytes_limited_with_max_version(bytes, Limits::NONE, max_version)
 }
 
 /// Bounds on what [`inspect_bytes_limited`] records, since a small container can declare a huge
@@ -452,9 +459,20 @@ impl Limits {
 /// The container's header and offsets are still reported.
 #[must_use]
 pub fn inspect_bytes_limited(bytes: &[u8], limits: Limits) -> Layout {
+    inspect_bytes_limited_with_max_version(bytes, limits, FormatVersion::LATEST)
+}
+
+/// Like [`inspect_bytes_limited`], accepting containers up to `max_version`.
+/// The decoded length and tree count limits apply to every accepted version.
+#[must_use]
+pub fn inspect_bytes_limited_with_max_version(
+    bytes: &[u8],
+    limits: Limits,
+    max_version: FormatVersion,
+) -> Layout {
     let mut layout = Layout::default();
     let mut rec = Recorder::default();
-    layout.error = inspect_bytes_into(bytes, limits, &mut rec, &mut layout).err();
+    layout.error = inspect_bytes_into(bytes, limits, max_version, &mut rec, &mut layout).err();
     layout.regions = rec.regions;
     layout
 }
@@ -462,11 +480,12 @@ pub fn inspect_bytes_limited(bytes: &[u8], limits: Limits) -> Layout {
 fn inspect_bytes_into(
     bytes: &[u8],
     limits: Limits,
+    max_version: FormatVersion,
     rec: &mut Recorder,
     layout: &mut Layout,
 ) -> Result<()> {
     let lvl = crate::simd::level();
-    let view = ContainerView::parse(bytes, rec)?;
+    let view = ContainerView::parse_with_max_version(bytes, rec, max_version)?;
     pivco_ensure!(
         view.len <= limits.max_len,
         "Container decodes to {} bytes, over the inspect limit of {}",

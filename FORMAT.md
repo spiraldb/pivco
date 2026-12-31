@@ -5,9 +5,6 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format
 
-[Experimental formats](docs/unstable-formats.md) use a separate magic and API.
-They are outside the numbered format registry.
-
 This document defines the bytes that `pivco` writes and the rules for extending them. The
 [`wire`](src/wire.rs) module parses and writes every field whose unlisted values are reserved:
 tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte container header
@@ -437,3 +434,10 @@ The encoder defaults to four blocks per tree segment (128 KiB). Each segment kee
 current tree, goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
 lengths. Inputs of one segment or less never set the bit.
+
+## Runtime limits
+
+Writers, decoders and inspection default to the latest numbered format.
+An explicit `FormatVersion::Unstable` limit also accepts temporary payloads.
+Byte 4 is reserved as `0xff` for streams that require this limit. A writer
+that only uses numbered encodings records their minimum required version.

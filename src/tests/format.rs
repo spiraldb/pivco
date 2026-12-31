@@ -33,7 +33,8 @@ fn test_format_versions_parse_only_known_versions() {
         let parsed = FormatVersion::from_byte(byte);
         assert_eq!(
             parsed.is_ok(),
-            FormatVersion::ALL.iter().any(|v| v.to_byte() == byte),
+            FormatVersion::ALL.iter().any(|v| v.to_byte() == byte)
+                || byte == FormatVersion::Unstable.to_byte(),
             "version {byte}"
         );
         if let Ok(version) = parsed {
@@ -92,4 +93,35 @@ fn test_version_1_values_are_frozen() {
     assert_eq!(FormatVersion::V1.tree_opcodes().len(), 15);
     assert_eq!(FormatVersion::V1.bitmap_markers().len(), 37);
     assert_eq!(FormatVersion::V1.features(), FormatFeatures::SEGMENT_TREES);
+}
+
+#[test]
+fn runtime_reader_and_inspector_limits() -> Result<()> {
+    use crate::{ByteDecoder, ByteOptions, BytesView, EncodedBytes, compress_bytes, inspect};
+    let high = FormatVersion::Unstable;
+    assert!(high > FormatVersion::LATEST);
+    let mut wire = compress_bytes(b"banana bandana", ByteOptions::pha().with_version(high))?;
+    assert_eq!(wire[4], FormatVersion::V1.to_byte());
+    wire[4] = high.to_byte();
+    assert!(crate::decompress(&wire).is_err());
+    assert!(crate::decompressed_len(&wire).is_err());
+    assert!(ByteDecoder::for_container(&wire).is_err());
+    assert!(EncodedBytes::from_bytes(&wire).is_err());
+    assert!(BytesView::parse(&wire, &mut Vec::new()).is_err());
+    assert!(inspect::inspect_bytes(&wire).error.is_some());
+    let mut reader = ByteDecoder::new().with_max_version(high);
+    assert_eq!(reader.decompress(&wire)?, b"banana bandana");
+    assert!(
+        inspect::inspect_bytes_with_max_version(&wire, high)
+            .error
+            .is_none()
+    );
+    wire[4] = 254;
+    assert!(reader.decompress(&wire).is_err());
+    assert!(
+        inspect::inspect_bytes_with_max_version(&wire, high)
+            .error
+            .is_some()
+    );
+    Ok(())
 }
