@@ -21,6 +21,7 @@ const KERNELS: &[Kernel] = &[Kernel::General, Kernel::Specialized];
 fn check(input: &[u8], opts: ByteOptions) {
     let encoded = EncodedBytes::encode_with_options(input, opts).unwrap();
     assert_eq!(encoded.as_view().decode().unwrap(), input);
+    workspace::device_verify(&mut Workspace::new().unwrap(), &[encoded.as_view()], input).unwrap();
     let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
     for &kernel in KERNELS {
         let mut output = vec![0xa5; input.len() + 19];
@@ -112,6 +113,7 @@ fn all_modes_tails_depths_and_segments() {
     let input: Vec<u8> = (0..131077).map(|i| (i % 40) as u8).collect();
     let encoded = cpu_reference::encode(&input, tree, ByteOptions::pha()).unwrap();
     assert_eq!(encoded.as_view().decode().unwrap(), input);
+    workspace::device_verify(&mut Workspace::new().unwrap(), &[encoded.as_view()], &input).unwrap();
     let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
     for &kernel in KERNELS {
         let mut output = vec![0xa5; input.len()];
@@ -138,6 +140,7 @@ fn sparse_and_rans_both_polarities_and_corruption() -> Result<()> {
 
 fn verify(view: BytesView<'_>, expected: &[u8]) -> Result<()> {
     assert_eq!(view.decode()?, expected);
+    workspace::device_verify(&mut Workspace::new()?, &[view], expected)?;
     let mut decoder = CudaDecoder::new(view)?;
     for &kernel in KERNELS {
         let mut output = vec![0xa5; expected.len()];
@@ -149,6 +152,7 @@ fn verify(view: BytesView<'_>, expected: &[u8]) -> Result<()> {
 
 fn reject(view: BytesView<'_>) -> Result<()> {
     assert!(view.decode().is_err());
+    workspace::device_reject(&mut Workspace::new()?, &[view]);
     let mut decoder = CudaDecoder::new(view)?;
     for &kernel in KERNELS {
         let mut output = vec![0xa5; view.len()];
@@ -174,6 +178,7 @@ fn rans_requires_exact_word_consumption_and_terminal_states() -> Result<()> {
 fn every_rans_table_flip_and_partial_stripe() {
     rans::every_table(|view, expected, table, flip| {
         let n = view.len();
+        workspace::device_verify(&mut Workspace::new().unwrap(), &[view], expected).unwrap();
         let mut decoder = CudaDecoder::new(view).unwrap();
         for &kernel in KERNELS {
             let mut out = vec![0; n];
@@ -224,6 +229,8 @@ fn packed_small_alphabets_exhaust_four_symbol_codes() {
             };
             let encoded = cpu_reference::encode(&data, tree.clone(), ByteOptions::ph()).unwrap();
             assert_eq!(encoded.as_view().decode().unwrap(), data);
+            workspace::device_verify(&mut Workspace::new().unwrap(), &[encoded.as_view()], &data)
+                .unwrap();
             let mut decoder = CudaDecoder::new(encoded.as_view()).unwrap();
             for kernel in [Kernel::General, Kernel::Specialized] {
                 let mut output = vec![0xa5; data.len() + 19];
@@ -268,4 +275,20 @@ fn mixed_binary_entropy_blocks_and_unaligned_tail() {
 #[test]
 fn rans_refill_rejects_missing_words_at_the_end_of_the_wire() -> Result<()> {
     rans::truncated_refills(reject)
+}
+
+#[test]
+fn gpu_parses_block_framing() -> Result<()> {
+    let mut workspace = Workspace::new()?;
+    workspace::device_framing(&mut workspace)?;
+    workspace::parallel_plans(&mut workspace)
+}
+
+use pivco_cuda::CudaWorkspace as Workspace;
+#[path = "../../gpu-support/tests/workspace.rs"]
+mod workspace;
+
+#[test]
+fn shared_workspace() -> Result<()> {
+    workspace::check(&mut Workspace::new()?)
 }

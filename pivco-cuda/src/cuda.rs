@@ -6,12 +6,25 @@ use alloc::{boxed::Box, format, rc::Rc, vec::Vec};
 use core::{
     ffi::{CStr, c_char, c_void},
     marker::PhantomData,
+    mem::MaybeUninit,
 };
 use once_cell::race::OnceBox;
 use pivco::{
     BytesView, Error, Result,
-    gpu::{DecodePlan, Node, Tile, rans_tables},
+    gpu::{
+        DecodePlan, Node, Tile,
+        input::{DeviceLayout, MetadataSize, PlanBlock, Selection},
+        rans_tables,
+    },
 };
+
+#[repr(C)]
+#[derive(Default)]
+struct Metadata {
+    blocks: *mut MaybeUninit<PlanBlock>,
+    shapes: *mut MaybeUninit<Node>,
+    symbols: *mut MaybeUninit<u8>,
+}
 
 unsafe extern "C" {
     fn pivco_cuda_create(
@@ -30,6 +43,30 @@ unsafe extern "C" {
         words: usize,
         len: usize,
     ) -> i32;
+    fn pivco_workspace_create(ctx: *mut *mut c_void, tables: *const u32) -> i32;
+    fn pivco_workspace_destroy(ctx: *mut c_void);
+    fn pivco_workspace_input(ctx: *mut c_void, len: usize, data: *mut *mut u8) -> i32;
+    fn pivco_workspace_metadata(
+        ctx: *mut c_void,
+        capacity: MetadataSize,
+        host: *mut Metadata,
+    ) -> i32;
+    fn pivco_workspace_reserve(
+        ctx: *mut c_void,
+        count: u32,
+        nodes: u32,
+        words: u32,
+        len: usize,
+    ) -> i32;
+    fn pivco_workspace_submit(
+        ctx: *mut c_void,
+        count: u32,
+        nodes: u32,
+        tiles: u32,
+        words: u32,
+        root_only: bool,
+    ) -> i32;
+    fn pivco_workspace_finish(ctx: *mut c_void, output: *mut *const u8) -> i32;
     fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8, specialized: bool) -> i32;
     fn pivco_cuda_time_graph(
         ctx: *mut c_void,
@@ -86,14 +123,171 @@ pub struct CudaDecoder {
     _thread: PhantomData<Rc<()>>,
 }
 
+fn tables() -> &'static [u32] {
+    static TABLES: OnceBox<Vec<u32>> = OnceBox::new();
+    TABLES.get_or_init(|| Box::new(rans_tables()))
+}
+
+/// Reusable GPU planner with mapped host input and output. Keep the same
+/// CUDA device current for the lifetime of this workspace. The input,
+/// output and device arena grow only when their capacities are exceeded.
+pub struct CudaWorkspace {
+    ctx: *mut c_void,
+    wire: *mut u8,
+    len: usize,
+    layout: DeviceLayout,
+    selection: Selection,
+    metadata: Metadata,
+    capacity: MetadataSize,
+    blocks: u32,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl CudaWorkspace {
+    /// Create a private stream and upload the static entropy tables once.
+    pub fn new() -> Result<Self> {
+        let mut w = Self {
+            ctx: core::ptr::null_mut(),
+            wire: core::ptr::null_mut(),
+            len: 0,
+            layout: DeviceLayout::default(),
+            selection: Selection::Missing,
+            metadata: Metadata::default(),
+            capacity: MetadataSize::default(),
+            blocks: 0,
+            _thread: PhantomData,
+        };
+        // SAFETY: creation always publishes ownership before any fallible setup.
+        check(unsafe { pivco_workspace_create(&mut w.ctx, tables().as_ptr()) })?;
+        Ok(w)
+    }
+
+    /// Fill this slice directly from the data source. Contents are unspecified
+    /// when reused. Taking the slice invalidates cached directory metadata.
+    pub fn input_mut(&mut self, len: usize) -> Result<&mut [u8]> {
+        if len > u32::MAX as usize - 16 {
+            return Err(Error::LimitExceeded("CUDA input too large".into()));
+        }
+        // SAFETY: no previous decode is in flight. The workspace owns an
+        // initialized mapped allocation with a guard for vector loads.
+        check(unsafe { pivco_workspace_input(self.ctx, len, &mut self.wire) })?;
+        self.len = len;
+        self.selection = Selection::WholeInput;
+        // SAFETY: the exclusive borrow prevents replacing or reading this
+        // allocation until the caller finishes writing.
+        Ok(unsafe { core::slice::from_raw_parts_mut(self.wire, len) })
+    }
+
+    fn write_layout(&mut self, containers: &[core::ops::Range<usize>]) -> Result<MetadataSize> {
+        // SAFETY: while idle the input is initialized and disjoint from
+        // the three writable ranges of the pinned metadata allocation.
+        let wire = unsafe { core::slice::from_raw_parts(self.wire, self.len) };
+        if self.metadata.blocks.is_null() {
+            return self
+                .layout
+                .parse_into(wire, containers, &mut [], &mut [], &mut []);
+        }
+        let m = &self.metadata;
+        let cap = self.capacity;
+        // SAFETY: pivco_workspace_metadata returned these aligned, disjoint
+        // ranges for exactly cap elements each. No GPU readers are active.
+        unsafe {
+            self.layout.parse_into(
+                wire,
+                containers,
+                core::slice::from_raw_parts_mut(m.blocks, cap.blocks),
+                core::slice::from_raw_parts_mut(m.shapes, cap.shapes),
+                core::slice::from_raw_parts_mut(m.symbols, cap.symbols),
+            )
+        }
+    }
+
+    /// Select complete serialized containers in output order. Gaps are allowed.
+    /// If preparation fails, retry with valid ranges or supply new input
+    /// before submitting. A failed selection never defaults to the full input.
+    pub fn prepare_batch(&mut self, containers: &[core::ops::Range<usize>]) -> Result<()> {
+        self.selection = Selection::Missing;
+        if self.wire.is_null() {
+            return Err(Error::InvalidArgument("CUDA workspace needs input".into()));
+        }
+        let size = self.write_layout(containers)?;
+        if !size.fits(self.capacity) {
+            let grow = |old: usize, needed: usize, width: usize| {
+                if needed <= old {
+                    old
+                } else {
+                    needed.max(old + (old / 4).min((8 << 20) / width))
+                }
+            };
+            let cap = MetadataSize {
+                blocks: grow(self.capacity.blocks, size.blocks, size_of::<PlanBlock>()),
+                shapes: grow(self.capacity.shapes, size.shapes, size_of::<Node>()),
+                symbols: grow(self.capacity.symbols, size.symbols.max(1), 1),
+            };
+            // SAFETY: no input or metadata borrows survive resizing.
+            check(unsafe { pivco_workspace_metadata(self.ctx, cap, &mut self.metadata) })?;
+            self.capacity = cap;
+            if self.write_layout(containers)? != size {
+                return Err(Error::Backend("Inconsistent CUDA plan size".into()));
+            }
+        }
+        self.blocks = size.blocks as u32;
+        let m = &self.layout;
+        if m.len != 0 {
+            // SAFETY: submit uses the same checked layout until input or selection changes.
+            check(unsafe {
+                pivco_workspace_reserve(self.ctx, self.blocks, m.nodes, m.words, m.len)
+            })?;
+        }
+        self.selection = Selection::Prepared;
+        Ok(())
+    }
+
+    /// Decode the selected batch, defaulting to one container spanning the
+    /// entire input. The GPU writes directly to the returned mapped memory.
+    /// Replays reuse metadata and repeat GPU planning and validation.
+    pub fn decode_shared(&mut self) -> Result<&[u8]> {
+        if self.selection.needs_preparation()? {
+            self.prepare_batch(core::slice::from_ref(&(0..self.len)))?;
+        }
+        let m = &self.layout;
+        if m.len == 0 {
+            return Ok(&[]);
+        }
+        // SAFETY: preparation filled and reserved the exact bindings used
+        // by this submission.
+        check(unsafe {
+            pivco_workspace_submit(
+                self.ctx,
+                self.blocks,
+                m.nodes,
+                m.tiles,
+                m.words,
+                m.root_only,
+            )
+        })?;
+        let mut output = core::ptr::null();
+        // SAFETY: a successful submission recorded the completion event.
+        check(unsafe { pivco_workspace_finish(self.ctx, &mut output) })?;
+        // SAFETY: successful validation follows completion of every output
+        // write. The borrow prevents resubmission, mutation or deallocation.
+        Ok(unsafe { core::slice::from_raw_parts(output, self.layout.len) })
+    }
+}
+
+impl Drop for CudaWorkspace {
+    fn drop(&mut self) {
+        // SAFETY: exclusively owned, possibly null after failed creation.
+        unsafe { pivco_workspace_destroy(self.ctx) };
+    }
+}
+
 impl CudaDecoder {
     /// Plans and uploads a borrowed encoded byte view, retaining no borrow of host data.
     pub fn new(view: BytesView<'_>) -> Result<Self> {
         let mut plan = DecodePlan::new(view)?;
         plan.tiles.append(&mut plan.shallow_tiles);
-        // Racing initializers produce identical tables. OnceBox drops the losing copies.
-        static TABLES: OnceBox<Vec<u32>> = OnceBox::new();
-        let tables = TABLES.get_or_init(|| Box::new(rans_tables()));
+        let tables = tables();
         let mut decoder = Self {
             #[cfg(feature = "cost")]
             work: crate::profile::logical_work(&plan, view),
