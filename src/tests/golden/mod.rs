@@ -729,6 +729,23 @@ fn fit(tree: &[u8], input: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
+/// Every numbered draft and frozen format has one corpus. Freezing the
+/// public format and pinning its conformance files must happen together.
+#[test]
+fn format_freezes_match_golden_corpora() {
+    assert!(!FormatVersion::Unstable.is_frozen());
+    assert_eq!(VERSIONS.len(), FormatVersion::ALL.len());
+    for (corpus, &version) in VERSIONS.iter().zip(FormatVersion::ALL) {
+        assert_eq!(corpus.version, version);
+        assert_eq!(
+            corpus.frozen.is_some(),
+            version.is_frozen(),
+            "{}",
+            corpus.dir
+        );
+    }
+}
+
 /// A frozen version's files still have the checksums it recorded, so neither a forced bless
 /// nor a hand edit can change them unnoticed.
 #[cfg(not(pivco_bless))]

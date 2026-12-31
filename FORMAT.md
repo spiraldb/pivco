@@ -5,18 +5,18 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format
 
-This document defines the bytes that `pivco` writes and the rules for extending them. The
-[`wire`](src/wire.rs) module parses and writes every field whose unlisted values are reserved:
+The V1 draft and experimental formats share the
+`PVCO` container. Writers, readers and inspection default to V1.
+
+This document defines the V1 bytes and the rules for extending them. The
+[`wire`](src/wire.rs) module parses and writes the following V1 fields whose unlisted values are reserved:
 tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte container header
 ([`ContainerHeader`]). Its tests check that each parser accepts exactly the values listed here.
 
 > [!WARNING]
-> **The format is not stable yet, and it will likely change.** While the wire format is under
-> active development, releases carry a SemVer prerelease tag (`0.1.0-unstable.1`,
-> `0.1.0-unstable.2`, …). Any `-unstable.N` release may change these bytes and break compatibility
-> with earlier `-unstable.M` releases. Store only data that you can encode again from its source.
-> Once the wire format is frozen, the `-unstable.N` suffix will be dropped (`0.1.0` / `1.0.0`),
-> and the [extension rules](#extension-rules) will govern all subsequent changes.
+> **All formats are unstable today.** Version 1 is a draft. Keep the source data.
+> The [format lifecycle](docs/format-versions.md) governs promotion and freezing
+> independently of crate releases.
 
 [`TreeOpcode`]: src/wire.rs
 [`BitmapMarker`]: src/wire.rs
@@ -43,7 +43,7 @@ order. A reader can borrow them directly with `BytesView::try_new`.
 The standalone container serializes those same buffers in the following order.
 
 ```text
- Byte container, format version 1
+ Byte container, PVCO
  ┌──────────────────────────────────┐
  │ container header (24 bytes)      │
  │ tree (+ optional segment trees)  │
@@ -60,10 +60,9 @@ The standalone container serializes those same buffers in the following order.
 the specification, and the examples illustrate it. [`FORMAT-OVERVIEW.md`](FORMAT-OVERVIEW.md) draws
 how the parts nest on one page.
 
-Every value in this document belongs to [format version](#format-versions) 1. While the format
-is unstable, the layout can change without a change to the version.
-Every nonempty container uses the [block directory](#block-directory) to locate
-each block’s two spans.
+The layouts below describe V1 unless marked Unstable. Every nonempty
+container uses the [block directory](#block-directory) to locate each
+block’s two spans.
 
 ## Extension rules
 
@@ -94,47 +93,38 @@ Once the format is frozen, extensions follow these rules.
 | Anything an old reader would misread, such as a header stride, a new payload section or a changed layout under an existing opcode | New feature bit | Rejects: unsupported feature |
 | New tree construction strategy (`PivcoTreeMode`) | None; the writer chooses it | Reads it |
 
-Every new opcode, marker, rANS variant or feature bit belongs to the next
-[format version](#format-versions), together with the other values assigned in the same release.
+New wire values start in Unstable. Only selected values enter an open
+numbered draft. Frozen versions are immutable.
 
 Do not assign ranges to features that are not designed yet. Reserve the next value only when its
 encoding is specified.
 
 ## Format versions
 
-A format version names the set of values a stream may use. Each version adds tree opcodes,
-bitmap markers or feature bits to the one before it and never changes an existing value, so a
-reader of version `N` decodes every stream of versions `1` to `N`. Version `1` is the only
-version, and it contains every value in this document. The crate's major version is intended
-to track the newest version it writes.
+The byte at offset `4` records the oldest version that can read the stream.
+Readers reject unknown versions and versions above their configured maximum.
+The stream's declared version also limits its tree opcodes, feature bits and
+block encodings.
 
-The crate lists the values each version adds in `FormatVersion::tree_opcodes`,
-`FormatVersion::bitmap_markers` and the feature bits' versions ([`src/format.rs`](src/format.rs)).
-A test fails if a parser accepts a value that no version lists.
+| Header byte | Version | Permitted values |
+| --- | --- | --- |
+| `1` | V1 draft | The numbered tree opcodes, bitmap markers and feature bits below |
+| `255` | Unstable | V1 plus experimental encodings available in this build |
 
-A stream needs the newest version among the values it uses. Writers take a target version
-([`ByteOptions::with_version`](src/bytes.rs), default the newest) and fail rather than
-write a value newer than the target.
+Set the writer maximum with `Compressor::with_max_version` or
+`ByteOptions::with_version`. With an Unstable maximum, the writer still
+records V1 if all selected encodings belong to V1.
 
-- A byte container stores the version its contents need in header byte `4`. Readers reject a
-  version they do not know, a feature bit newer than the stored version, and a tree whose
-  opcodes are newer than the stored version.
-- A host that stores independent buffers, such as a columnar array, records the version
-  itself, for example in its encoding’s identifier. It accepts a stream only if
-  [`BytesView::version`](src/bytes.rs) is at most that version. Versions are ordered, oldest
-  first.
+Hosts storing independent buffers can read the required version from
+`BytesView::version()`. Record it alongside the buffers and compare it
+with the reader's maximum. An experimental block contributes to this
+version even when its tree and feature bits are valid in V1.
 
-Readers check tree opcodes and feature bits against the version once per stream. Version `1`
-assigns every bitmap marker, so decoders do not check marker versions. A later version that
-assigns a marker must also make decoders check it against the stream's version.
-
-| Version | Adds |
-| --- | --- |
-| `1` | Every tree opcode, bitmap marker and feature bit in this document |
-
-[Golden files](tests/golden/README.md) cover every value each version assigns. While the format
-is unstable they are regenerated with deliberate format changes. Once a version is frozen they
-never change, and every reader must decode them for as long as it reads that version.
+`FormatVersion::Unstable` sorts above all numbered versions, stays outside
+`FormatVersion::ALL` and never freezes. `LATEST` is V1. `LATEST_FROZEN` is
+`None`. The [registry](src/format.rs) lists the values added by each
+numbered version. Its [golden files](tests/golden/README.md) become
+immutable when the format owner freezes that version.
 
 ## Feature bits
 
@@ -222,7 +212,7 @@ The encoder appends active nodes’ metadata to `node_headers` without padding a
 bitmap data and flat codes to `body`. Each body ends with the minimum number of zero
 bytes needed to make its length a multiple of four. Header spans can start at any byte.
 
-For a compressed block of `n > 0` values, the root determines both spans.
+For a V1 compressed block of `n > 0` values, the root determines both spans.
 
 | Root | Node headers | Body before trailing padding |
 | --- | --- | --- |
@@ -370,7 +360,7 @@ integer field naturally aligned):
 | Offset | Size | Field |
 | --- | --- | --- |
 | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-| `4` | `1` | [Format version](#format-versions) the stream needs (`1`) |
+| `4` | `1` | [Format version](#format-versions) the stream needs (`1` or `255`) |
 | `5` | `3` | Reserved (all zero) |
 | `8` | `8` | `len: u64`, total decoded byte length |
 | `16` | `4` | `features: u32`, feature bits `0`–`31` |
@@ -399,7 +389,7 @@ bodies       [body_0   ][body_1   ]    ...   [body_(B-1)   ]
 ```
 
 - The header offset is `h_i`. Block `b` uses `headers[h_b..h_(b+1)]` without padding.
-  Raw blocks, leaf roots and flat roots have empty header spans.
+  Raw blocks, leaf roots and uncompressed flat roots have empty header spans.
 - The body offset is `off_i = e_i & 0x7FFF_FFFF`. Bit 31 of `e_(b+1)` flags block `b` as raw.
   Block `b` uses `bodies[off_b..off_(b+1)]`, including trailing padding. Body offsets are
   multiples of four, independent of the alignment of the buffer address.
@@ -434,10 +424,3 @@ The encoder defaults to four blocks per tree segment (128 KiB). Each segment kee
 current tree, goes back to the first tree, or gets a tree of its own, whichever codes it in the fewest bits,
 counting a new tree's bytes and a fixed 128-byte switching margin. The costs come from code
 lengths. Inputs of one segment or less never set the bit.
-
-## Runtime limits
-
-Writers, decoders and inspection default to the latest numbered format.
-An explicit `FormatVersion::Unstable` limit also accepts temporary payloads.
-Byte 4 is reserved as `0xff` for streams that require this limit. A writer
-that only uses numbered encodings records their minimum required version.

@@ -42,7 +42,8 @@ use crate::TreeOpcode;
 ///   [`BytesView::version`](crate::BytesView::version) with the version they promise their
 ///   readers. Versions are ordered, oldest first.
 ///
-/// A number alone does not promise compatibility. Unstable experiments have
+/// A number alone does not promise compatibility. Use [`Self::is_frozen`]
+/// to check whether its definition is immutable. Unstable experiments have
 /// a reserved sentinel ordered above all numbered versions.
 ///
 /// # Examples
@@ -112,6 +113,20 @@ impl FormatVersion {
 
     /// The newest numbered format this crate implements, including drafts.
     pub const LATEST: Self = Self::V1;
+
+    /// The newest immutable wire format, or `None` until the first freeze.
+    /// All earlier numbered formats are frozen too. Crate releases do not
+    /// advance this boundary.
+    pub const LATEST_FROZEN: Option<Self> = None;
+
+    /// Whether this numbered format carries a permanent compatibility promise.
+    #[must_use]
+    pub const fn is_frozen(self) -> bool {
+        match Self::LATEST_FROZEN {
+            Some(last) => self.to_byte() <= last.to_byte(),
+            None => false,
+        }
+    }
 
     /// Numbered versions, oldest first. Excludes the Unstable sentinel.
     pub const ALL: &'static [Self] = &[Self::V1];

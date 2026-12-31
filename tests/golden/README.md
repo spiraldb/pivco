@@ -6,8 +6,8 @@
 Each file here is a PIVCO byte container, with the input it must decode to. They are how a
 change to what streams decode to fails in CI rather than in someone's data.
 
-**The format is not frozen yet.** While the crate's version is `-unstable`, these files are
-snapshots: a deliberate wire format change regenerates them in the same pull request. Once a
+**No version is frozen yet.** Until the owner [freezes a numbered
+format](../../docs/format-versions.md), its files are snapshots: a deliberate wire format change regenerates them in the same pull request. Once a
 [format version](../../FORMAT.md#format-versions) is frozen, its files never change and every
 reader must decode them for as long as it reads that version.
 
@@ -41,8 +41,8 @@ bitmap and every vertical depth.
   ```
 
   A version stays unstable while its `frozen` entry in `src/tests/golden/mod.rs` is `None`.
-- **Frozen versions never change.** The owner freezes a version when the crate leaves
-  `-unstable`, by recording each file's checksum in its `frozen` entry (the bless test prints
+- **Frozen versions never change.** The owner freezes a version by advancing
+  `FormatVersion::LATEST_FROZEN` and recording each file's checksum in its `frozen` entry (the bless test prints
   them with `--nocapture`). From then on the bless test refuses to write the version's files
   and a test fails if one changes. A change that needs different bytes needs a new format
   version.
