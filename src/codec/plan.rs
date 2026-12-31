@@ -175,9 +175,10 @@ fn decode_experimental(
         "Pivco block body must be 4-byte aligned"
     );
     let mut bitmap = [MaybeUninit::uninit(); MAX_BM_BYTES];
+    let mut flat = crate::unstable::FlatScratch::default();
     let mut dec = DirectDec::new(lvl, tree, block.headers, block.body, &mut bitmap, trace);
     dec.hcur = 1;
-    dec.experimental = true;
+    dec.experimental = Some(&mut flat);
     dec.subtree(0, len, out, scratch)?;
     dec.finish()
 }
@@ -541,7 +542,7 @@ struct DirectDec<'a, T: Trace, F = Cpu<'a>> {
     bcur: usize,
     trace: &'a mut T,
     err: Option<crate::Error>,
-    experimental: bool,
+    experimental: Option<&'a mut crate::unstable::FlatScratch>,
 }
 
 impl<'a, T: Trace> DirectDec<'a, T> {
@@ -794,7 +795,7 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
             trace,
             fold,
             err: None,
-            experimental: false,
+            experimental: None,
         }
     }
 
@@ -831,7 +832,7 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         reason = "propagate the leaf-pair flag to the wire parser"
     )]
     fn parse(&mut self, pair: bool, len: usize) -> Result<ParsedNode<'a>> {
-        if self.experimental
+        if self.experimental.is_some()
             && let Some(&id @ 0x40..=0x4f) = self.hdr.get(self.hcur)
         {
             let codec = crate::unstable::Codec::parse(id)?;
@@ -955,6 +956,40 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
                 base_rank,
                 vertical,
             } => {
+                if let Some(flat) = self.experimental.as_deref_mut()
+                    && self.hdr[self.hcur..].starts_with(&[crate::unstable::FLAT, node_idx as u8])
+                {
+                    let h = self.hcur;
+                    self.trace
+                        .header_field(h, h + 2, Field::ExperimentalFlat(node_idx as u8));
+                    let (packed, size, codec) = match flat.read(
+                        &self.hdr[self.hcur..],
+                        &self.body[self.bcur..],
+                        len * usize::from(depth),
+                    ) {
+                        Ok(record) => record,
+                        Err(e) => return self.fail(e),
+                    };
+                    self.trace
+                        .header_field(h + 2, h + 3, Field::ExperimentalCodec(codec));
+                    self.trace
+                        .header_field(h + 3, h + 5, Field::ExperimentalLen(size as u16));
+                    self.trace.field(
+                        self.bcur,
+                        self.bcur + size,
+                        Field::ExperimentalPayload { codec, flat: true },
+                    );
+                    self.hcur += 5;
+                    self.bcur += size;
+                    return Some(self.fold.flat(
+                        out,
+                        len,
+                        packed,
+                        self.tree.flat_c2s(base_rank),
+                        depth,
+                        vertical,
+                    ));
+                }
                 let nbytes = (len * usize::from(depth)).div_ceil(8);
                 let start = self.bcur;
                 let Some(end) = start

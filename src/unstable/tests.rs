@@ -241,3 +241,53 @@ fn every_candidate_can_win_miri() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn flat_root_and_bad_records_miri() -> Result<()> {
+    let input: Vec<u8> = (0..2048).map(|i| (i % 4) as u8).collect();
+    let codec = Codec::Xor;
+    let mut wire = super::compress_with(&input, &[codec])?;
+    assert!(wire.len() < super::compress_with(&input, &[])?.len());
+    let mut reader = ByteDecoder::new().with_max_version(Unstable);
+    assert_eq!(reader.decompress(&wire)?, input);
+    let layout = inspect_bytes_with_max_version(&wire, Unstable);
+    assert_eq!(layout.error, None);
+    assert!(
+        layout
+            .regions
+            .iter()
+            .any(|r| r.field == Field::ExperimentalPayload { codec, flat: true })
+    );
+    let header = layout.blocks[0].headers.0 + 1;
+    assert_eq!(wire[header..header + 3], [super::FLAT, 0, codec as u8]);
+    for i in 0..5 {
+        let old = wire[header + i];
+        wire[header + i] = 255;
+        assert!(reader.decompress(&wire).is_err());
+        wire[header + i] = old;
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_codes_across_tree_shapes() -> Result<()> {
+    let mut reader = ByteDecoder::new().with_max_version(Unstable);
+    // A mix of internal and flat nodes from ClickBench PageCharset.
+    let mixed = b"windows-1251;charset".repeat(12000);
+    assert_eq!(
+        reader.decompress(&super::compress_with(&mixed, Codec::ALL)?)?,
+        mixed
+    );
+    for depth in 2..=8 {
+        let input: Vec<u8> = (0..BYTE_BLOCK_SIZE + 539)
+            .map(|i| (i % (1 << depth)) as u8)
+            .collect();
+        for codecs in [Codec::ALL, &[], &[Codec::Xor][..]] {
+            assert_eq!(
+                reader.decompress(&super::compress_with(&input, codecs)?)?,
+                input
+            );
+        }
+    }
+    Ok(())
+}

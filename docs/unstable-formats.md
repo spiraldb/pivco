@@ -9,7 +9,7 @@ between releases.
 ## Trying the codecs
 
 Writers, readers and inspection default to V1. Opt in at runtime on each
-side. PHA then tries experimental codecs for bitmaps.
+side. PHA then tries experimental codecs for bitmaps and packed flat codes.
 
 ```rust
 use pivco::{ByteDecoder, FormatVersion, unstable::{self, Codec}};
@@ -43,9 +43,16 @@ full view requires Unstable.
 
 ## What gets compressed
 
-At an internal node the bitmap sends each value left or right. The tree
-stores the symbols directly. Point lookups and predicates decode each
-affected experimental block. GPU decode rejects experimental blocks.
+At an internal node the bitmap sends each value left or right. A flat
+subtree stores one fixed-width code per value. The same candidates can
+compress either buffer after packing. The tree still stores one byte for
+each leaf symbol or flat code-to-symbol entry, shared by all blocks using
+that tree. These entries are separate from a codec's own probability or
+Huffman tables.
+
+Point lookups and predicates materialize each affected experimental block.
+Packed codes can require temporary storage. GPU decode rejects experimental
+blocks.
 
 ## Container and block headers
 
@@ -58,6 +65,12 @@ appears once per such block, before its first node record.
 Each region keeps the smallest eligible representation including header
 costs. Ties favor the ordinary encoding, then the first candidate. A
 region uses one codec. Unknown tags are errors.
+
+A compressed flat node, including a flat root, writes five header bytes
+in preorder. They are `0x50`, the one-byte node index, the codec tag and
+a `u16` payload length. Ordinary flat nodes have no record. The decoder
+restores exactly `ceil(count × depth / 8)` bytes before horizontal or
+vertical unpacking.
 
 An experimental bitmap record contains a codec tag, a `u16` right count
 unless both children are leaves, and a `u16` payload length. The body

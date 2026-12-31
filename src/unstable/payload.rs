@@ -108,6 +108,26 @@ impl Selector<'_> {
         best.map(|(id, start)| (id, &self.scratch[start..]))
     }
 
+    // Only compressed flat nodes need headers. The preorder index makes
+    // an optional record unambiguous when several flat nodes are adjacent.
+    pub(crate) fn flat(
+        &mut self,
+        node: u16,
+        headers: &mut Vec<u8>,
+        body: &mut Vec<u8>,
+        start: usize,
+    ) {
+        let n = (body.len() - start).saturating_sub(usize::from(!self.used));
+        let Some((codec, bytes)) = self.choose(&body[start..], n.saturating_sub(6)) else {
+            return;
+        };
+        headers.extend_from_slice(&[FLAT, node as u8, codec as u8]);
+        headers.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+        body.truncate(start);
+        body.extend_from_slice(bytes);
+        self.used = true;
+    }
+
     pub(crate) fn bitmap(
         &mut self,
         src: &[u8],
@@ -131,5 +151,28 @@ impl Selector<'_> {
         headers.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
         body.extend_from_slice(bytes);
         self.used = true;
+    }
+}
+
+pub(crate) const FLAT: u8 = 0x50;
+
+/// A flat node is terminal. One allocation can serve all depths in one block,
+/// independently of the scratch reserved for pending bitmap merges.
+#[derive(Default)]
+pub(crate) struct FlatScratch(Vec<MaybeUninit<u8>>);
+
+impl FlatScratch {
+    pub(crate) fn read(
+        &mut self,
+        header: &[u8],
+        body: &[u8],
+        bits: usize,
+    ) -> Result<(&[u8], usize, Codec)> {
+        pivco_ensure!(header.len() >= 5, "Truncated experimental flat header");
+        let codec = Codec::parse(header[2])?;
+        let size = usize::from(u16::from_le_bytes([header[3], header[4]]));
+        pivco_ensure!(body.len() >= size, "Truncated experimental flat payload");
+        self.0.resize(bits.div_ceil(8), MaybeUninit::uninit());
+        Ok((codec.decode(&body[..size], bits, &mut self.0)?, size, codec))
     }
 }

@@ -23,7 +23,7 @@ mod tests;
 mod xor;
 
 pub use payload::Codec;
-pub(crate) use payload::Selector;
+pub(crate) use payload::{FLAT, FlatScratch, Selector};
 
 use crate::{ByteEncoder, ByteOptions, FormatVersion, Result};
 use alloc::vec::Vec;
@@ -31,7 +31,7 @@ use alloc::vec::Vec;
 /// Only blocks with experimental payloads carry this header prefix.
 pub(crate) const BLOCK_TAG: u8 = 0x7e;
 
-/// Compete selected experimental payloads against PHA.
+/// Compete selected experimental payloads against PHA and raw packed codes.
 /// An empty slice limits the writer to ordinary PHA.
 pub fn compress_with(input: &[u8], codecs: &[Codec]) -> Result<Vec<u8>> {
     let opts = ByteOptions::pha().with_version(FormatVersion::Unstable);
