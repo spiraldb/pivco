@@ -58,6 +58,43 @@ before readback. This also works inside a captured graph. The stream count
 in `CudaBatch` controls the number of independent column queues. A single
 column queue may still overlap work within each column.
 
+## Decode directly from shared storage
+
+`CudaWorkspace` uses CUDA mapped pinned memory. The GPU reads the input
+and writes the output over the host interconnect. Bandwidth depends on
+the device and platform. One device arena holds descriptors, ranks and
+block runs. The planner builds the directory, templates and alphabets directly
+in a second mapped input allocation. Preparation checks a device-local
+error flag. Only failures write the mapped report word. Successful
+submissions need no status transfer. A blocking event lets the caller
+sleep if it requests the result before completion.
+
+```rust,no_run
+use std::io::Read;
+use pivco_cuda::CudaWorkspace;
+
+fn read_batch(workspace: &mut CudaWorkspace, mut source: impl Read, stored: usize)
+    -> Result<&[u8], Box<dyn std::error::Error>>
+{
+    source.read_exact(workspace.input_mut(stored)?)?;
+    Ok(workspace.decode_shared()?)
+}
+```
+
+Initialize with `CudaWorkspace::new()?`. For several serialized
+containers in one allocation, call `workspace.prepare_batch(&ranges)?`
+after filling it. Ranges select complete containers in output order.
+The workspace reuses metadata until the input or selection changes.
+The first batch and growth can allocate and block.
+
+The CPU reads the directory and trees. The [shared GPU parser](../gpu-support/plan.h)
+checks block framing and builds the inputs to the specialized kernels.
+For a local benchmark with and without metadata refresh, run
+
+```sh
+PIVCO_GPU_PLANNING=1 cargo bench --locked --manifest-path pivco-cuda/Cargo.toml --features cuda --bench decode
+```
+
 ## Decode independent columns together
 
 Use `CudaBatch` with the `cuda` feature to overlap specialized decodes on
