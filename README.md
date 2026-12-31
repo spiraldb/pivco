@@ -89,6 +89,9 @@ Pass `encoded.into_parts()` to `EncodedBytes::encode_in` to reuse allocations.
 
 For GPU batch decoding, see the standalone [Metal](pivco-metal/README.md)
 and [CUDA](pivco-cuda/README.md) crates. Both accept the same byte views.
+For serialized input, fill a reusable `CudaWorkspace` or `MetalWorkspace`
+directly. The CPU prepares directory and tree metadata, and the GPU
+plans each block and writes the result into shared storage.
 
 ## Preallocating CPU decode memory
 

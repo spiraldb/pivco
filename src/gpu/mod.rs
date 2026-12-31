@@ -16,6 +16,9 @@ use crate::{BitmapMarker, BytesView, PivcoTree, Result};
 pub mod cost;
 
 mod descriptor;
+// Shared implementation for the standalone CUDA and Metal workspaces.
+#[doc(hidden)]
+pub mod input;
 pub use descriptor::{LEAF, Node, Tile};
 
 /// Transport metadata without expanded bitmaps or decoded bytes.

@@ -5,7 +5,7 @@
 use pivco::{BytesView, EncodedBytes, Result};
 use std::path::Path;
 
-pub fn streams(check: impl Fn(BytesView<'_>, &[u8], &Path) -> Result<()>) -> Result<()> {
+pub fn streams(mut check: impl FnMut(BytesView<'_>, &[u8], &Path) -> Result<()>) -> Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/golden/v1");
     let mut checked = 0;
     for entry in std::fs::read_dir(dir).unwrap() {
