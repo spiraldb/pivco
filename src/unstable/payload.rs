@@ -50,6 +50,8 @@ macro_rules! codecs {
 codecs! {
     /// Lagged XOR residuals under byte masks.
     Xor = 0x40 => xor,
+    /// Nibble FSE with a per-region distribution.
+    Nibble = 0x42 => nibble,
     // Try small alphabets before models with context tables.
     // Put full byte codebooks last so earlier wins tighten their byte budget.
 }

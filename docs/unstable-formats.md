@@ -70,3 +70,8 @@ and selection order. Each tag has a single interpretation across node types.
 
 The bit lag, optional group bitmap, literal masks and residuals reconstruct
 the original packed bits.
+
+## Nibble FSE (`0x42`)
+
+A `u16` symbol mask precedes normalized counts with the final count implied.
+The payload uses eight interleaved 7-bit states and a stop bit.

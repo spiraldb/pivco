@@ -20,6 +20,7 @@ mod payload;
 #[cfg(test)]
 mod tests;
 
+mod nibble;
 mod xor;
 
 pub use payload::Codec;
