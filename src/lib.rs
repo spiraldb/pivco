@@ -124,6 +124,7 @@ mod search;
 mod simd;
 mod strategy;
 mod tree;
+pub mod unstable;
 mod vertical;
 mod wire;
 

@@ -250,6 +250,11 @@ pub(crate) fn decode_symbol_at_block(
                         }
                         (bit, ob)
                     }
+                    EncodedBitmap::Experimental(..) => {
+                        return Err(pivco_err!(
+                            "Unexpected experimental bitmap in numbered block"
+                        ));
+                    }
                     EncodedBitmap::Rans { .. } => {
                         let bm = bm.materialize(lvl, len, bm_scratch, &mut ())?;
                         if !both_leaves {

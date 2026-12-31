@@ -13,6 +13,41 @@
 //! node-specialized encoder partitions (`build_bitmap_ge_neon`, `partition_one_side_neon`,
 //! `p16rev` `partition_ranks_neon`), 32-lane byte-rANS encode/decode, and 8-stripe histogram.
 
+#[inline]
+pub(crate) fn expand_xor(m: u8, src: &[u8]) -> u64 {
+    // Miri does not emulate tbl1.
+    #[cfg(not(miri))]
+    if level().get() == Kind::Neon
+        && let Some(bytes) = src.first_chunk::<8>()
+    {
+        use core::arch::aarch64::{vget_lane_u64, vld1_u8, vreinterpret_u64_u8, vtbl1_u8};
+        static SHUFFLES: [[u8; 8]; 256] = {
+            let mut table = [[u8::MAX; 8]; 256];
+            let mut mask = 1usize;
+            while mask < 256 {
+                let mut bits = mask;
+                let mut index = 0;
+                while bits != 0 {
+                    table[mask][bits.trailing_zeros() as usize] = index;
+                    index += 1;
+                    bits &= bits - 1;
+                }
+                mask += 1;
+            }
+            table
+        };
+        let shuffle = &SHUFFLES[usize::from(m)];
+        // SAFETY: both sources contain eight bytes. The shuffle
+        // selects successive literals for set bits, out-of-range (zero) otherwise.
+        unsafe {
+            let indices = vld1_u8(shuffle.as_ptr());
+            let values = vtbl1_u8(vld1_u8(bytes.as_ptr()), indices);
+            return vget_lane_u64::<0>(vreinterpret_u64_u8(values));
+        }
+    }
+    super::expand_xor_scalar(m, src)
+}
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;

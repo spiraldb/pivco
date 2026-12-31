@@ -124,7 +124,7 @@ impl Compressor {
                 self.encoder.compress_into(input, opts, buf)
             })?;
             let mut trees = Vec::new();
-            crate::BytesView::parse(&winner, &mut trees)?;
+            crate::BytesView::parse_with_max_version(&winner, &mut trees, self.version)?;
             debug_assert_eq!(trees.len(), 1);
             let tree = trees.swap_remove(0);
             if let Some(wire) = out {

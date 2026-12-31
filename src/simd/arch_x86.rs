@@ -11,6 +11,8 @@
 //! `VPCOMPRESSB`, `VPMULTISHIFTQB`, `VPERMI2B`, gather rANS) plus `VPOPCNTQ` and the
 //! `GFNI`+`BITALG` histogram at the Ice Lake level.
 
+pub(crate) use super::expand_xor_scalar as expand_xor;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;

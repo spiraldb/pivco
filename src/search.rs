@@ -49,7 +49,7 @@ impl Trial for Vec<u8> {
         self.len()
     }
     fn view<'a>(&'a self, trees: &'a mut Vec<PivcoTree>) -> Result<BytesView<'a>> {
-        BytesView::parse(self, trees)
+        BytesView::parse_with_max_version(self, trees, crate::FormatVersion::Unstable)
     }
     fn duplicate(&self, other: &Self) -> bool {
         self == other

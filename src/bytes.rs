@@ -11,7 +11,7 @@
 //!   (`PIVCO_TREE_MODE_OPTIMIZED`) or alphabet-ordered trees (`OrderPreserving`).
 //! - Reusable allocation-free block encoder ([`ByteEncoder`]) and bottom-up ping-pong decoder
 //!   ([`ByteDecoder`]) using [`BYTE_BLOCK_SIZE`] (32,768 bytes) and a possibly shorter final block.
-//! - Zero-heap-allocation `O(depth)` point access ([`decode_symbol_at`]) and direct spine-walking
+//! - For numbered formats, zero-heap-allocation `O(depth)` point access ([`decode_symbol_at`]) and direct spine-walking
 //!   bitmap predicate pushdown ([`EncodedBytes::evaluate_predicate`]).
 //! - Self-contained multi-block container ([`EncodedBytes`], [`compress_bytes`],
 //!   [`decompress_bytes`], and the zero-copy [`decompress_bytes_into`]).
@@ -67,6 +67,7 @@ use crate::tree::apply_joint_code_lens;
 use crate::tree::huffman_code_lens;
 use crate::tree::sample_histogram_stratified;
 use crate::tree::sample_histogram_unpatched;
+use crate::unstable::{BLOCK_TAG, Codec, Selector};
 use crate::wire::BLOCK_OFFSET_MASK;
 use crate::wire::ContainerHeader;
 use crate::wire::RAW_BLOCK_BIT;
@@ -356,7 +357,8 @@ impl ByteEncoder {
         lvl: Level,
         input: &[u8],
         plan: TreePlanRef<'_>,
-        pha_enabled: bool,
+        opts: ByteOptions,
+        codecs: &[Codec],
         trusted_symbols: bool,
         force_raw: impl Fn(usize) -> bool,
         bodies: &mut Vec<u8>,
@@ -368,15 +370,48 @@ impl ByteEncoder {
             .try_reserve(directory_len)
             .map_err(|_| Error::LimitExceeded("Pivco block directory too large".into()))?;
         self.offsets.resize(ENTRY_SIZE, 0);
+        let mut selector =
+            (opts.version == FormatVersion::Unstable && opts.pha_enabled && !codecs.is_empty())
+                .then(|| Selector {
+                    codecs,
+                    scratch: Vec::new(),
+                    used: false,
+                });
         let base = bodies.len();
         for (i, chunk) in input.chunks(BYTE_BLOCK_SIZE).enumerate() {
             let tree = plan.tree_of(i);
             let header_start = self.headers.len();
             let body_start = bodies.len();
             let raw_len = chunk.len().next_multiple_of(4);
-            let mut raw = force_raw(i) || matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. });
+            // A full-width flat root may shrink under an experimental codec.
+            let mut raw = selector.is_none()
+                && (force_raw(i) || matches!(tree.nodes[0], PivcoNode::Flat { depth: 8, .. }));
             if !raw {
-                self.encode_block_inner(lvl, tree, chunk, pha_enabled, trusted_symbols, bodies)?;
+                if let Some(trial) = &mut selector {
+                    trial.used = false;
+                    self.encode_block_inner(
+                        lvl,
+                        tree,
+                        chunk,
+                        opts.pha_enabled,
+                        trusted_symbols,
+                        bodies,
+                        Some(trial),
+                    )?;
+                    if trial.used {
+                        self.headers.insert(header_start, BLOCK_TAG);
+                    }
+                } else {
+                    self.encode_block_inner(
+                        lvl,
+                        tree,
+                        chunk,
+                        opts.pha_enabled,
+                        trusted_symbols,
+                        bodies,
+                        None,
+                    )?;
+                }
                 let encoded = (self.headers.len() - header_start) + (bodies.len() - body_start);
                 raw = encoded >= raw_len;
             }
@@ -412,7 +447,7 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.write_container(level(), input, opts, out)
+        self.write_container(level(), input, opts, Codec::ALL, out)
     }
 
     pub(crate) fn fit_single(&mut self, input: &[u8], opts: ByteOptions) -> Result<PivcoTree> {
@@ -466,18 +501,20 @@ impl ByteEncoder {
             lvl,
             input,
             plan,
-            opts.pha_enabled,
+            opts,
+            Codec::ALL,
             tree.has_all_256,
             |_| false,
             out,
         )
     }
 
-    fn write_container(
+    pub(crate) fn write_container(
         &mut self,
         lvl: Level,
         input: &[u8],
         opts: ByteOptions,
+        codecs: &[Codec],
         out: &mut Vec<u8>,
     ) -> Result<()> {
         let max_depth = opts.resolved_max_depth()?;
@@ -487,7 +524,8 @@ impl ByteEncoder {
             lvl,
             input,
             plan.as_ref(),
-            opts.pha_enabled,
+            opts,
+            codecs,
             true,
             |b| plan.block_force_raw(b),
             out,
@@ -504,7 +542,8 @@ impl ByteEncoder {
         lvl: Level,
         input: &[u8],
         plan: TreePlanRef<'_>,
-        pha_enabled: bool,
+        opts: ByteOptions,
+        codecs: &[Codec],
         trusted_symbols: bool,
         force_raw_of: impl Fn(usize) -> bool,
         out: &mut Vec<u8>,
@@ -534,11 +573,17 @@ impl ByteEncoder {
                 lvl,
                 input,
                 plan,
-                pha_enabled,
+                opts,
+                codecs,
                 trusted_symbols,
                 force_raw_of,
                 out,
             )?;
+            if opts.version == FormatVersion::Unstable
+                && has_unstable_blocks(&self.offsets, &self.headers)
+            {
+                out[header_start + 4] = FormatVersion::Unstable.to_byte();
+            }
             out[directory_start..body_start].copy_from_slice(&self.offsets);
             out.extend_from_slice(&self.headers);
             Ok(())
@@ -566,7 +611,9 @@ impl ByteEncoder {
         let lvl = level();
         let start = body.len();
         self.headers.clear();
-        if let Err(error) = self.encode_block_inner(lvl, tree, symbols, pha_enabled, false, body) {
+        if let Err(error) =
+            self.encode_block_inner(lvl, tree, symbols, pha_enabled, false, body, None)
+        {
             body.truncate(start);
             return Err(error);
         }
@@ -574,6 +621,7 @@ impl ByteEncoder {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn encode_block_inner(
         &mut self,
         lvl: Level,
@@ -582,6 +630,7 @@ impl ByteEncoder {
         pha_enabled: bool,
         trusted_symbols: bool,
         out: &mut Vec<u8>,
+        selector: Option<&mut Selector<'_>>,
     ) -> Result<()> {
         let n = symbols.len();
         ensure_argument!(
@@ -589,105 +638,108 @@ impl ByteEncoder {
             "Pivco byte block length {n} must be in 1..={BYTE_BLOCK_SIZE}"
         );
 
-        // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded),
-        // `SingleLeaf` (`0` payload bytes), and trusted 2-leaf internal roots:
-        // - Identity order (`sym_to_rank[i] == i`): payload is `symbols` verbatim + 0..3 zero pad bytes.
-        // - Permuted order (`base_rank == 0`): map `symbols` straight into `out` + 0..3 zero pad bytes.
-        if tree.is_identity_flat8 {
-            let start = out.len();
-            out.extend_from_slice(symbols);
-            out.resize(start + n.next_multiple_of(4), 0);
-            return Ok(());
-        }
-        match tree.nodes[0] {
-            PivcoNode::Flat {
-                depth: 8,
-                base_rank: 0,
-                ..
-            } => {
+        // Specialized writers bypass per-region selection. Use the general
+        // partitioner for all shapes when experimental candidates are enabled.
+        if selector.is_none() {
+            // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded),
+            // `SingleLeaf` (`0` payload bytes), and trusted 2-leaf internal roots:
+            // - Identity order (`sym_to_rank[i] == i`): payload is `symbols` verbatim + 0..3 zero pad bytes.
+            // - Permuted order (`base_rank == 0`): map `symbols` straight into `out` + 0..3 zero pad bytes.
+            if tree.is_identity_flat8 {
                 let start = out.len();
+                out.extend_from_slice(symbols);
                 out.resize(start + n.next_multiple_of(4), 0);
-                map_bytes_lut_unchecked(
-                    lvl,
-                    symbols,
-                    &tree.sym_to_rank,
-                    &mut out[start..start + n],
-                );
                 return Ok(());
             }
-            PivcoNode::Flat {
-                depth: d @ 2..=7,
-                base_rank: 0,
-                vertical: false,
-            } => {
-                let start = out.len();
-                if let Some(missing) = try_encode_flat_root(
-                    lvl,
-                    d,
-                    symbols,
-                    &tree.sym_to_rank,
-                    trusted_symbols || tree.has_all_256,
-                    out,
-                ) {
-                    if missing {
-                        out.truncate(start);
-                        return Err(missing_symbol_error(tree, symbols));
-                    }
-                    let nbytes = out.len() - start;
-                    out.resize(start + nbytes.next_multiple_of(4), 0);
+            match tree.nodes[0] {
+                PivcoNode::Flat {
+                    depth: 8,
+                    base_rank: 0,
+                    ..
+                } => {
+                    let start = out.len();
+                    out.resize(start + n.next_multiple_of(4), 0);
+                    map_bytes_lut_unchecked(
+                        lvl,
+                        symbols,
+                        &tree.sym_to_rank,
+                        &mut out[start..start + n],
+                    );
                     return Ok(());
                 }
-            }
-            PivcoNode::SingleLeaf { sym } => {
-                if !trusted_symbols && !all_bytes_eq(lvl, symbols, sym) {
-                    let bad = symbols
-                        .iter()
-                        .copied()
-                        .find(|&b| b != sym)
-                        .unwrap_or_default();
-                    return Err(Error::MissingSymbol { symbol: bad });
+                PivcoNode::Flat {
+                    depth: d @ 2..=7,
+                    base_rank: 0,
+                    vertical: false,
+                } => {
+                    let start = out.len();
+                    if let Some(missing) = try_encode_flat_root(
+                        lvl,
+                        d,
+                        symbols,
+                        &tree.sym_to_rank,
+                        trusted_symbols || tree.has_all_256,
+                        out,
+                    ) {
+                        if missing {
+                            out.truncate(start);
+                            return Err(missing_symbol_error(tree, symbols));
+                        }
+                        let nbytes = out.len() - start;
+                        out.resize(start + nbytes.next_multiple_of(4), 0);
+                        return Ok(());
+                    }
                 }
-                return Ok(());
-            }
-            PivcoNode::Internal {
-                left_child: ChildSpec::Leaf(_),
-                right_child: ChildSpec::Leaf(right_sym),
-                ..
-            } if trusted_symbols => {
-                let needed_bm = n.div_ceil(8);
-                if pha_enabled && self.bm_scratch.len() < needed_bm {
-                    self.bm_scratch.resize(needed_bm, 0);
+                PivcoNode::SingleLeaf { sym } => {
+                    if !trusted_symbols && !all_bytes_eq(lvl, symbols, sym) {
+                        let bad = symbols
+                            .iter()
+                            .copied()
+                            .find(|&b| b != sym)
+                            .unwrap_or_default();
+                        return Err(Error::MissingSymbol { symbol: bad });
+                    }
+                    return Ok(());
                 }
-                return encode_two_leaf_block_trusted(
+                PivcoNode::Internal {
+                    left_child: ChildSpec::Leaf(_),
+                    right_child: ChildSpec::Leaf(right_sym),
+                    ..
+                } if trusted_symbols => {
+                    let needed_bm = n.div_ceil(8);
+                    if pha_enabled && self.bm_scratch.len() < needed_bm {
+                        self.bm_scratch.resize(needed_bm, 0);
+                    }
+                    return encode_two_leaf_block_trusted(
+                        lvl,
+                        symbols,
+                        right_sym,
+                        pha_enabled,
+                        &mut self.bm_scratch,
+                        &mut self.rans_words,
+                        &mut self.headers,
+                        out,
+                    );
+                }
+                PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
+            }
+
+            if trusted_symbols
+                && tree.rank_to_sym.len() == 3
+                && encode_block_symbols_spine(
                     lvl,
+                    tree,
                     symbols,
-                    right_sym,
                     pha_enabled,
                     &mut self.bm_scratch,
                     &mut self.rans_words,
                     &mut self.headers,
                     out,
-                );
+                )?
+            {
+                return Ok(());
             }
-            PivcoNode::Flat { .. } | PivcoNode::Internal { .. } => {}
         }
-
-        if trusted_symbols
-            && tree.rank_to_sym.len() == 3
-            && encode_block_symbols_spine(
-                lvl,
-                tree,
-                symbols,
-                pha_enabled,
-                &mut self.bm_scratch,
-                &mut self.rans_words,
-                &mut self.headers,
-                out,
-            )?
-        {
-            return Ok(());
-        }
-
         self.ensure_capacity(n, usize::from(tree.max_internal_depth));
 
         let fused = (trusted_symbols || tree.has_all_256)
@@ -729,6 +781,7 @@ impl ByteEncoder {
             &mut self.rans_words,
             &mut self.headers,
             out,
+            selector,
         )
     }
 }
@@ -819,9 +872,9 @@ impl ByteDecoder {
     /// Decompresses a [`compress_bytes`] container straight into `out`, returning the number of
     /// bytes written.
     ///
-    /// Unlike [`decompress_bytes`], this neither copies the payload nor allocates once the
-    /// decoder has warmed up, and each block's last merge writes directly into `out`. `out` must
-    /// be at least [`decompressed_len`] bytes long.
+    /// For numbered formats the warmed-up decoder uses no additional allocations.
+    /// Experimental blocks may allocate temporary buffers. The destination must
+    /// hold the entire decoded stream.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
         let lvl = level();
         let view = ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?;
@@ -913,6 +966,7 @@ impl ByteDecoder {
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={BYTE_BLOCK_SIZE}"
         );
+        self.max_version.ensure_supports(block.version(tree))?;
         self.ws
             .decode_block_symbols_into(lvl, tree, block_len, block, out)
     }
@@ -939,6 +993,7 @@ impl ByteDecoder {
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Pivco byte block length {block_len} must be in 1..={BYTE_BLOCK_SIZE}"
         );
+        self.max_version.ensure_supports(block.version(tree))?;
         self.ws.decode_block_symbols(lvl, tree, block_len, block)
     }
 }
@@ -1106,13 +1161,19 @@ impl ByteParts {
     /// Checks the directory and borrows all buffers without copying them.
     /// Keep the returned view for repeated reads.
     pub fn try_view(&self) -> Result<BytesView<'_>> {
-        BytesView::try_new(
+        self.try_view_with_max_version(FormatVersion::LATEST)
+    }
+
+    /// Validate independent buffers against a host's format limit.
+    pub fn try_view_with_max_version(&self, max_version: FormatVersion) -> Result<BytesView<'_>> {
+        BytesView::try_new_with_max_version(
             self.len,
             &self.trees,
             &self.block_trees,
             &self.offsets,
             &self.headers,
             &self.bodies,
+            max_version,
         )
     }
 }
@@ -1183,7 +1244,8 @@ impl EncodedBytes {
                 lvl,
                 input,
                 plan.as_ref(),
-                opts.pha_enabled,
+                opts,
+                Codec::ALL,
                 trusted_symbols,
                 |b| plan.block_force_raw(b),
                 &mut bodies,
@@ -1331,8 +1393,8 @@ impl EncodedBytes {
         self.as_view().decode_range(start, end)
     }
 
-    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`, without
-    /// allocating once the decoder has grown to a full block.
+    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`.
+    /// Experimental blocks may allocate temporary buffers.
     ///
     /// # Errors
     /// Returns an error if the range is out of bounds, `out` is shorter than the range, or a
@@ -1347,13 +1409,13 @@ impl EncodedBytes {
         self.as_view().decode_range_into(start, end, decoder, out)
     }
 
-    /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
+    /// Read one byte. Experimental encodings materialize just the containing block.
     pub fn get(&self, index: usize) -> Result<u8> {
         self.as_view().get(index)
     }
 
     /// Evaluates `pred` across all bytes by walking only the `O(depth)` wavelet-tree spine of
-    /// each block (never decoding sibling subtrees).
+    /// each numbered block. Experimental blocks are materialized one at a time.
     ///
     /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
     /// above `self.len()` cleared to zero.
@@ -1362,8 +1424,8 @@ impl EncodedBytes {
     }
 
     /// Writes the packed bitmask of [`Self::evaluate_predicate`] into
-    /// `out[..self.len().div_ceil(8)]` through a reusable workspace, without allocating once `ws`
-    /// has grown to a full block.
+    /// `out[..self.len().div_ceil(8)]` through a reusable workspace.
+    /// Experimental blocks may allocate temporary buffers.
     ///
     /// # Errors
     /// Returns an error if `out` is shorter than `self.len().div_ceil(8)` bytes, the predicate
@@ -1398,6 +1460,7 @@ impl EncodedBytes {
         };
         let mut out = Vec::with_capacity(self.serialized_len());
         plan.write_prefix(self.parts.len, &mut out)?;
+        out[4] = self.version().to_byte();
         out.extend_from_slice(&self.parts.offsets);
         out.extend_from_slice(&self.parts.bodies);
         out.extend_from_slice(&self.parts.headers);
@@ -1478,7 +1541,29 @@ impl<'a> BytesView<'a> {
         headers: &'a [u8],
         bodies: &'a [u8],
     ) -> Result<Self> {
+        Self::try_new_with_max_version(
+            len,
+            trees,
+            block_trees,
+            block_offsets,
+            headers,
+            bodies,
+            FormatVersion::LATEST,
+        )
+    }
+
+    /// Like [`Self::try_new`], with an explicit format limit for independent buffers.
+    pub fn try_new_with_max_version(
+        len: usize,
+        trees: &'a [PivcoTree],
+        block_trees: &'a [u8],
+        block_offsets: &'a [u8],
+        headers: &'a [u8],
+        bodies: &'a [u8],
+        max_version: FormatVersion,
+    ) -> Result<Self> {
         pivco_ensure!(!trees.is_empty(), "Pivco byte stream has no trees");
+        max_version.ensure_supports(TreePlanRef { trees, block_trees }.version())?;
         let num_blocks = len.div_ceil(BYTE_BLOCK_SIZE);
         if !(len == 0 && block_offsets.is_empty()) {
             let expected = directory_size(num_blocks)?;
@@ -1488,7 +1573,7 @@ impl<'a> BytesView<'a> {
                 "Pivco block_offsets has {} bytes, expected {expected} for {num_blocks} blocks",
                 block_offsets.len()
             );
-            validate_block_offsets(block_offsets, headers, bodies, len, false)?;
+            validate_block_offsets(block_offsets, headers, bodies, len, false, max_version)?;
         }
         if !block_trees.is_empty() {
             pivco_ensure_eq!(
@@ -1618,6 +1703,9 @@ impl<'a> BytesView<'a> {
     /// ```
     #[must_use]
     pub fn version(&self) -> FormatVersion {
+        if has_unstable_blocks(self.offsets, self.headers) {
+            return FormatVersion::Unstable;
+        }
         TreePlanRef {
             trees: self.trees,
             block_trees: self.block_trees,
@@ -1773,14 +1861,15 @@ impl<'a> BytesView<'a> {
         }
         let mut out = vec![0u8; end - start];
         if start < end {
-            let mut decoder = ByteDecoder::for_tree(self.tree(), BYTE_BLOCK_SIZE.min(self.len));
+            let mut decoder = ByteDecoder::for_tree(self.tree(), BYTE_BLOCK_SIZE.min(self.len))
+                .with_max_version(FormatVersion::Unstable);
             self.decode_range_into(start, end, &mut decoder, &mut out)?;
         }
         Ok(out)
     }
 
-    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`, without
-    /// allocating once the decoder has grown to a full block.
+    /// Decodes bytes `start..end` into `out[..end - start]` through a reusable `decoder`.
+    /// Experimental blocks may allocate temporary buffers.
     ///
     /// # Errors
     /// Returns an error if the range is out of bounds, `out` is shorter than the range, or a
@@ -1806,6 +1895,9 @@ impl<'a> BytesView<'a> {
         }
         if start == end {
             return Ok(());
+        }
+        if decoder.max_version != FormatVersion::Unstable {
+            decoder.max_version.ensure_supports(self.version())?;
         }
         let lvl = level();
         if start == 0 && end == self.len {
@@ -1839,7 +1931,7 @@ impl<'a> BytesView<'a> {
         Ok(())
     }
 
-    /// Decodes a single byte at `index` in `O(depth)` time without decoding the surrounding block.
+    /// Reads a byte in `O(depth)` for numbered blocks. Experimental blocks decode in full.
     pub fn get(&self, index: usize) -> Result<u8> {
         let lvl = level();
         if index >= self.len {
@@ -1854,6 +1946,15 @@ impl<'a> BytesView<'a> {
             let start = (body_entry(self.offsets, block_idx) & BLOCK_OFFSET_MASK) as usize;
             return Ok(self.bodies[start + pos_in_block]);
         }
+        let block = self.block(block_idx);
+        if block.headers.first() == Some(&BLOCK_TAG) {
+            return Ok(DecodeWorkspace::empty().decode_block_symbols(
+                lvl,
+                self.block_tree(block_idx),
+                self.block_len(block_idx),
+                block,
+            )?[pos_in_block]);
+        }
         decode_symbol_at_block(
             lvl,
             self.block_tree(block_idx),
@@ -1865,7 +1966,7 @@ impl<'a> BytesView<'a> {
     }
 
     /// Evaluates `pred` across all bytes by walking only the `O(depth)` wavelet-tree spine of
-    /// each block (never decoding sibling subtrees).
+    /// each numbered block. Experimental blocks are materialized one at a time.
     ///
     /// Returns an LSB-first packed bitmask of length `self.len().div_ceil(8)` with trailing bits
     /// above `self.len()` cleared to zero.
@@ -1891,8 +1992,8 @@ impl<'a> BytesView<'a> {
     }
 
     /// Writes the packed bitmask of [`Self::evaluate_predicate`] into
-    /// `out[..self.len().div_ceil(8)]` through a reusable workspace, without allocating once `ws`
-    /// has grown to a full block.
+    /// `out[..self.len().div_ceil(8)]` through a reusable workspace.
+    /// Experimental blocks may allocate temporary buffers.
     ///
     /// # Errors
     /// Returns an error if `out` is shorter than `self.len().div_ceil(8)` bytes, the predicate
@@ -1935,8 +2036,13 @@ impl<'a> BytesView<'a> {
         let mut resolved = ResolvedBytePred::Const(false);
         for block_idx in 0..self.num_blocks() {
             let block_len = self.block_len(block_idx);
-            if self.block_is_raw(block_idx) {
-                let wire = &self.block(block_idx).body[..block_len];
+            let block = self.block(block_idx);
+            if self.block_is_raw(block_idx) || block.headers.first() == Some(&BLOCK_TAG) {
+                let wire = if self.block_is_raw(block_idx) {
+                    &block.body[..block_len]
+                } else {
+                    ws.decode_block_symbols(lvl, self.block_tree(block_idx), block_len, block)?
+                };
                 for &b in wire {
                     bits.push_bit(match pred {
                         BytePredicate::Eq(v) => b == v,
@@ -1973,6 +2079,20 @@ impl<'a> BytesView<'a> {
     }
 }
 
+// Only examine the first byte of each nonempty header span. In particular,
+// length and count fields can contain the experimental tag as ordinary data.
+fn has_unstable_blocks(offsets: &[u8], headers: &[u8]) -> bool {
+    offsets
+        .as_chunks::<ENTRY_SIZE>()
+        .0
+        .windows(2)
+        .any(|entries| {
+            let start = le_u32_at(&entries[0], 0) as usize;
+            let end = le_u32_at(&entries[1], 0) as usize;
+            start < end && headers[start] == BLOCK_TAG
+        })
+}
+
 /// Validate both streams, allowing sliced directories to retain absolute offsets.
 fn validate_block_offsets(
     offsets: &[u8],
@@ -1980,6 +2100,7 @@ fn validate_block_offsets(
     bodies: &[u8],
     len: usize,
     exact: bool,
+    version: FormatVersion,
 ) -> Result<()> {
     let mut prev = 0u32;
     let mut hdr = 0u32;
@@ -2000,6 +2121,9 @@ fn validate_block_offsets(
             pivco_ensure!(!exact || !is_raw, "First Pivco block offset has raw flag");
         } else {
             pivco_ensure!(!is_raw || next == hdr, "Pivco raw block has node headers");
+            if next > hdr && headers[hdr as usize] == BLOCK_TAG {
+                version.ensure_supports(FormatVersion::Unstable)?;
+            }
             pivco_ensure!(
                 off >= prev,
                 "Pivco block_offsets not monotonic at {i} ({prev} > {off})"
@@ -2743,7 +2867,7 @@ impl<'a> ContainerView<'a> {
         let (bodies, headers) = payload
             .split_at_checked(body_len)
             .ok_or_else(|| pivco_err!("Truncated Pivco block bodies"))?;
-        validate_block_offsets(offsets, headers, bodies, len, true)?;
+        validate_block_offsets(offsets, headers, bodies, len, true, header.version)?;
         Ok(Self {
             first_tree,
             extra_trees,

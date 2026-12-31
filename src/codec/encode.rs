@@ -100,6 +100,7 @@ pub(crate) fn encode_block_ranks(
     rans_words: &mut Vec<u16>,
     headers: &mut Vec<u8>,
     body: &mut Vec<u8>,
+    selector: Option<&mut crate::unstable::Selector<'_>>,
 ) -> Result<()> {
     let start = body.len();
     encode_node(
@@ -115,6 +116,7 @@ pub(crate) fn encode_block_ranks(
         headers,
         body,
         start,
+        selector,
     )?;
     pad_body(body, start);
     Ok(())
@@ -134,6 +136,7 @@ fn encode_node(
     headers: &mut Vec<u8>,
     body: &mut Vec<u8>,
     body_start: usize,
+    mut selector: Option<&mut crate::unstable::Selector<'_>>,
 ) -> Result<()> {
     let n = ranks.len();
     if n == 0 {
@@ -198,6 +201,7 @@ fn encode_node(
                 bm_scratch[nbytes - 1] &= (1u8 << (n & 7)) - 1;
             }
 
+            let before = (headers.len(), body.len());
             write_split_node_bitmap(
                 lvl,
                 &bm_scratch[..nbytes],
@@ -211,6 +215,19 @@ fn encode_node(
                 body,
                 body_start,
             )?;
+
+            if k_right != 0
+                && k_right != n
+                && let Some(s) = selector.as_deref_mut()
+            {
+                s.bitmap(
+                    &bm_scratch[..nbytes],
+                    headers,
+                    body,
+                    before,
+                    (!both_leaves).then_some(k_right as u16),
+                );
+            }
 
             let k_left = n - k_right;
             if k_left > 0
@@ -229,6 +246,7 @@ fn encode_node(
                     headers,
                     body,
                     body_start,
+                    selector.as_deref_mut(),
                 )?;
             }
             if k_right > 0
@@ -247,6 +265,7 @@ fn encode_node(
                     headers,
                     body,
                     body_start,
+                    selector,
                 )?;
             }
             Ok(())

@@ -25,8 +25,12 @@ use super::read_hdr_u16;
 pub(crate) enum EncodedBitmap<'a> {
     /// Raw `ceil(n / 8)` LSB-first bitmap bytes.
     Raw(&'a [u8]),
+    Experimental(crate::unstable::Codec, &'a [u8]),
     /// Sorted `u16` bit positions (`invert = false` for `SparseOnes`, `true` for `SparseZeros`).
-    Sparse { idx_bytes: &'a [u8], invert: bool },
+    Sparse {
+        idx_bytes: &'a [u8],
+        invert: bool,
+    },
     /// 32-lane static byte-rANS payload (states + renormalization words).
     Rans {
         payload: &'a [u8],
@@ -72,6 +76,7 @@ impl<'a> EncodedBitmap<'a> {
     {
         match self {
             Self::Raw(slice) => Ok(slice),
+            Self::Experimental(codec, payload) => codec.decode(payload, len, bm_scratch),
             Self::Sparse { idx_bytes, invert } => {
                 let dense = scatter_sparse_indices(idx_bytes, len, invert, bm_scratch)?;
                 Ok(dense)

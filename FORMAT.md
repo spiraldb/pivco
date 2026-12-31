@@ -217,6 +217,11 @@ Precisely, for bit `j` of code `i` within the tile (both zero-based), let
 
 ## Block payload
 
+**Unstable only.** A block using an experimental encoding starts its
+`node_headers` span with one `0x7e` byte. The directory counts the prefix
+in the header length. See [experimental records](docs/unstable-formats.md#container-and-block-headers)
+for the selection rules and payload layouts. Ordinary blocks omit the prefix.
+
 Each block has two byte spans. The [directory](#block-directory) gives their boundaries.
 The encoder appends active nodes’ metadata to `node_headers` without padding and appends
 bitmap data and flat codes to `body`. Each body ends with the minimum number of zero

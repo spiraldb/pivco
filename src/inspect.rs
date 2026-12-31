@@ -156,6 +156,19 @@ pub enum Field {
         /// Byte offset from the start of the node header buffer.
         offset: u32,
     },
+    /// One-byte prefix in the block headers enabling experimental records.
+    ExperimentalBlock,
+    /// Codec byte in an experimental node header.
+    ExperimentalCodec(crate::unstable::Codec),
+    /// Encoded body length in bytes, stored as a little-endian u16.
+    ExperimentalLen(u16),
+    /// Encoded bytes in the body for an experimental bitmap or flat subtree.
+    ExperimentalPayload {
+        /// Codec selected by the node header.
+        codec: crate::unstable::Codec,
+        /// True for packed flat codes and false for a partition bitmap.
+        flat: bool,
+    },
     /// Marker byte of a node bitmap.
     BitmapMarker(BitmapMarker),
     /// Values the node sends to its right child, for a node that is not both leaves.
@@ -189,7 +202,10 @@ impl Field {
     fn is_node_field(self) -> bool {
         matches!(
             self,
-            Self::BitmapMarker(_)
+            Self::ExperimentalCodec(_)
+                | Self::ExperimentalLen(_)
+                | Self::ExperimentalPayload { .. }
+                | Self::BitmapMarker(_)
                 | Self::NRight(_)
                 | Self::RawBitmap
                 | Self::SparsePad
@@ -262,7 +278,8 @@ pub struct BlockLayout {
     pub tree: u16,
     /// Whether the block is stored as raw uncompressed bytes (`RAW_BLOCK_BIT`).
     pub is_raw: bool,
-    /// Byte range of the node headers, empty for raw, flat and single-symbol blocks.
+    /// Byte range of the node headers, including any experimental prefix.
+    /// Raw blocks and ordinary flat and single-symbol roots have no headers.
     pub headers: (usize, usize),
     /// Byte range of the body, including trailing pad.
     pub body: (usize, usize),
