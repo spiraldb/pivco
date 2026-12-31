@@ -6,6 +6,9 @@ use pivco::{BytesView, PivcoTree, gpu::DecodePlan};
 use pivco::{EncodedBytes, Result, advanced::ByteOptions};
 
 pub fn check(w: &mut Workspace) -> Result<()> {
+    assert!(!w.is_ready()?);
+    assert!(w.try_finish()?.is_none());
+    assert!(w.finish().is_err());
     assert!(w.decode_shared().is_err());
     let options = ByteOptions::pha().with_allow_flat(false);
     let a: Vec<_> = (0..65539).map(|i| (i % 11) as u8).collect();
@@ -15,9 +18,17 @@ pub fn check(w: &mut Workspace) -> Result<()> {
     let empty = EncodedBytes::encode_with_options(&[], options)?.to_bytes()?;
     for (data, wire) in [(&b, &second), (&a, &first)] {
         w.input_mut(wire.len())?.copy_from_slice(wire);
-        let out = w.decode_shared()?;
+        w.submit()?;
+        assert!(w.input_mut(1).is_err());
+        assert!(w.prepare_batch(&[]).is_err());
+        assert!(w.submit().is_err());
+        assert!(w.decode_shared().is_err());
+        let _ = w.is_ready()?;
+        let out = w.finish()?;
         assert_eq!(out, data);
         let ptr = out.as_ptr();
+        assert!(!w.is_ready()?);
+        assert!(w.finish().is_err());
         assert_eq!(w.decode_shared()?.as_ptr(), ptr);
     }
 
@@ -26,6 +37,7 @@ pub fn check(w: &mut Workspace) -> Result<()> {
         w.prepare_batch(&[0..first.len(), 0..first.len() + 1])
             .is_err()
     );
+    assert!(w.submit().is_err());
     assert!(w.decode_shared().is_err());
     w.prepare_batch(core::slice::from_ref(&(0..first.len())))?;
     assert_eq!(w.decode_shared()?, a);
@@ -58,6 +70,8 @@ pub fn check(w: &mut Workspace) -> Result<()> {
         .len();
     assert!(header > 0);
     input[second.len() - header] = 0xff;
+    w.submit()?;
+    assert!(w.finish().is_err());
     assert!(w.decode_shared().is_err());
     w.input_mut(second.len())?.copy_from_slice(&second);
     let out = w.decode_shared()?;
@@ -79,7 +93,9 @@ pub fn check(w: &mut Workspace) -> Result<()> {
     w.input_mut(valid.len())?.copy_from_slice(&valid);
     assert_eq!(w.decode_shared()?, flags);
     w.input_mut(empty.len())?.copy_from_slice(&empty);
-    assert!(w.decode_shared()?.is_empty());
+    w.submit()?;
+    assert!(w.is_ready()?);
+    assert!(w.try_finish()?.unwrap().is_empty());
     w.input_mut(1)?[0] = 0;
     assert!(w.decode_shared().is_err());
     specialized(w)?;
@@ -91,6 +107,39 @@ pub fn check(w: &mut Workspace) -> Result<()> {
         assert_eq!(w.decode_shared()?, expected, "{}", path.display());
         Ok(())
     })
+}
+
+pub fn overlap(mut a: Workspace, mut b: Workspace) -> Result<()> {
+    let first = include_bytes!("../../tests/golden/v1/block_32768.pvco");
+    let second = include_bytes!("../../tests/golden/v1/depth11_comb.pvco");
+    a.input_mut(first.len())?.copy_from_slice(first);
+    a.submit()?;
+    b.input_mut(second.len())?.copy_from_slice(second);
+    b.submit()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let result = loop {
+        if let Some(bytes) = b.try_finish()? {
+            break bytes;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    assert_eq!(
+        result,
+        EncodedBytes::from_bytes(second)?.as_view().decode()?
+    );
+    assert!(b.try_finish()?.is_none());
+    assert_eq!(
+        a.finish()?,
+        EncodedBytes::from_bytes(first)?.as_view().decode()?
+    );
+    a.submit()?;
+    drop(a);
+    assert_eq!(
+        b.decode_shared()?,
+        EncodedBytes::from_bytes(second)?.as_view().decode()?
+    );
+    Ok(())
 }
 
 // Repeat a few serialized columns to reach the whole-block and indirect

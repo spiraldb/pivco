@@ -609,5 +609,6 @@ mod workspace;
 #[ignore = "requires a Metal device"]
 fn shared_workspace() -> Result<()> {
     let device = device();
-    workspace::check(&mut Workspace::new(&device))
+    workspace::check(&mut Workspace::new(&device))?;
+    workspace::overlap(Workspace::new(&device), Workspace::new(&device))
 }

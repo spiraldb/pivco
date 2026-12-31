@@ -87,6 +87,11 @@ after filling it. Ranges select complete containers in output order.
 The workspace reuses metadata until the input or selection changes.
 The first batch and growth can allocate and block.
 
+For asynchronous decoding, call `submit()?` and continue other work.
+Use `try_finish()?` to poll or `finish()?` to wait for validated output.
+Use one workspace per in-flight batch. The returned slice borrows the
+workspace, so consume it before reusing the buffers.
+
 The CPU reads the directory and trees. The [shared GPU parser](../gpu-support/plan.h)
 checks block framing and builds the inputs to the specialized kernels.
 For a local benchmark with and without metadata refresh, run

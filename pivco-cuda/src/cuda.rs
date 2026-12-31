@@ -66,7 +66,8 @@ unsafe extern "C" {
         words: u32,
         root_only: bool,
     ) -> i32;
-    fn pivco_workspace_finish(ctx: *mut c_void, output: *mut *const u8) -> i32;
+    fn pivco_workspace_ready(ctx: *mut c_void, ready: *mut bool) -> i32;
+    fn pivco_workspace_finish(ctx: *mut c_void, wait: bool, output: *mut *const u8) -> i32;
     fn pivco_cuda_decode(ctx: *mut c_void, out: *mut u8, specialized: bool) -> i32;
     fn pivco_cuda_time_graph(
         ctx: *mut c_void,
@@ -140,6 +141,7 @@ pub struct CudaWorkspace {
     metadata: Metadata,
     capacity: MetadataSize,
     blocks: u32,
+    pending: bool,
     _thread: PhantomData<Rc<()>>,
 }
 
@@ -155,6 +157,7 @@ impl CudaWorkspace {
             metadata: Metadata::default(),
             capacity: MetadataSize::default(),
             blocks: 0,
+            pending: false,
             _thread: PhantomData,
         };
         // SAFETY: creation always publishes ownership before any fallible setup.
@@ -162,9 +165,19 @@ impl CudaWorkspace {
         Ok(w)
     }
 
+    fn ensure_idle(&self) -> Result<()> {
+        if self.pending {
+            return Err(Error::InvalidArgument(
+                "Finish the pending CUDA decode first".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Fill this slice directly from the data source. Contents are unspecified
     /// when reused. Taking the slice invalidates cached directory metadata.
     pub fn input_mut(&mut self, len: usize) -> Result<&mut [u8]> {
+        self.ensure_idle()?;
         if len > u32::MAX as usize - 16 {
             return Err(Error::LimitExceeded("CUDA input too large".into()));
         }
@@ -206,6 +219,7 @@ impl CudaWorkspace {
     /// If preparation fails, retry with valid ranges or supply new input
     /// before submitting. A failed selection never defaults to the full input.
     pub fn prepare_batch(&mut self, containers: &[core::ops::Range<usize>]) -> Result<()> {
+        self.ensure_idle()?;
         self.selection = Selection::Missing;
         if self.wire.is_null() {
             return Err(Error::InvalidArgument("CUDA workspace needs input".into()));
@@ -247,15 +261,24 @@ impl CudaWorkspace {
     /// entire input. The GPU writes directly to the returned mapped memory.
     /// Replays reuse metadata and repeat GPU planning and validation.
     pub fn decode_shared(&mut self) -> Result<&[u8]> {
+        self.submit()?;
+        self.finish()
+    }
+
+    /// Queue a decode without waiting for the GPU. Call [`Self::finish`]
+    /// before reusing any buffers. Dropping the workspace drains the stream.
+    pub fn submit(&mut self) -> Result<()> {
+        self.ensure_idle()?;
         if self.selection.needs_preparation()? {
             self.prepare_batch(core::slice::from_ref(&(0..self.len)))?;
         }
         let m = &self.layout;
         if m.len == 0 {
-            return Ok(&[]);
+            self.pending = true;
+            return Ok(());
         }
         // SAFETY: preparation filled and reserved the exact bindings used
-        // by this submission.
+        // by this submission. The pending flag excludes mutation until finish.
         check(unsafe {
             pivco_workspace_submit(
                 self.ctx,
@@ -266,9 +289,49 @@ impl CudaWorkspace {
                 m.root_only,
             )
         })?;
+        self.pending = true;
+        Ok(())
+    }
+
+    /// Test for completion without waiting. Validation happens in [`Self::finish`].
+    pub fn is_ready(&self) -> Result<bool> {
+        if !self.pending || self.layout.len == 0 {
+            return Ok(self.pending);
+        }
+        let mut ready = false;
+        // SAFETY: this workspace owns a recorded event for the pending decode.
+        check(unsafe { pivco_workspace_ready(self.ctx, &mut ready) })?;
+        Ok(ready)
+    }
+
+    /// Collect a completed result without waiting. Returns `None` when
+    /// idle or still running. A completed decode is validated and consumed.
+    pub fn try_finish(&mut self) -> Result<Option<&[u8]>> {
+        if self.is_ready()? {
+            self.complete(false).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Wait for the pending decode, validate it and borrow its mapped output.
+    pub fn finish(&mut self) -> Result<&[u8]> {
+        self.complete(true)
+    }
+
+    // The only non-waiting caller has observed completion for this same
+    // submission and holds an exclusive borrow through validation.
+    fn complete(&mut self, wait: bool) -> Result<&[u8]> {
+        if !core::mem::take(&mut self.pending) {
+            return Err(Error::InvalidArgument("No pending CUDA decode".into()));
+        }
+        if self.layout.len == 0 {
+            return Ok(&[]);
+        }
         let mut output = core::ptr::null();
-        // SAFETY: a successful submission recorded the completion event.
-        check(unsafe { pivco_workspace_finish(self.ctx, &mut output) })?;
+        // SAFETY: a successful submit recorded the event. We either wait
+        // here or already observed its completion in try_finish.
+        check(unsafe { pivco_workspace_finish(self.ctx, wait, &mut output) })?;
         // SAFETY: successful validation follows completion of every output
         // write. The borrow prevents resubmission, mutation or deallocation.
         Ok(unsafe { core::slice::from_raw_parts(output, self.layout.len) })
