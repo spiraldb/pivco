@@ -23,6 +23,7 @@ fn device() -> MetalDevice {
 
 fn verify(device: &MetalDevice, view: BytesView<'_>, expected: &[u8]) -> Result<()> {
     assert_eq!(view.decode()?, expected);
+    workspace::device_verify(&mut Workspace::new(device), &[view], expected)?;
     let mut decoder = MetalDecoder::new(device, view)?;
     // Start on fresh buffers so the reference cannot mask missed SIMD jobs.
     for reference in [false, true] {
@@ -102,6 +103,7 @@ fn layouts_and_batch_reuse() -> Result<()> {
         shallow_child_windows_and_partial_words(&device),
         two_packed_children(&device),
         packed_left_windows(&device),
+        narrow_pair_windows(&device),
         raw_pair_and_staged_sibling(&device),
         exhausted_packed_terminal(&device),
         batch_includes_empty_literal_entropy_and_deep_splits(&device),
@@ -350,6 +352,59 @@ fn packed_left_windows(device: &MetalDevice) -> Result<()> {
     Ok(())
 }
 
+// A raw pair contributes one bit, a packed group two. Exercise both
+// orders, all eight-bit routing masks and all partial root words.
+fn narrow_pair_windows(device: &MetalDevice) -> Result<()> {
+    let group = |width, base| {
+        if width == 1 {
+            [1, 0, base, 0, base + 1]
+        } else {
+            [2, base, base + 1, base + 2, base + 3]
+        }
+    };
+    let mut columns = Vec::new();
+    let mut expected = Vec::new();
+    for (a, b) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+        let mut wire = vec![1, 1];
+        wire.extend(group(a, 11));
+        wire.extend(group(b, 23));
+        wire.extend([0, 99]);
+        let tree = PivcoTree::from_bytes(&wire)?;
+        for tail in 1..=32 {
+            let input: Vec<_> = (0..32736 + tail)
+                .map(|i| {
+                    let code = (i * 13 + i / 17) as u8;
+                    if (i / 2048) & 1 != 0 && i % 3 == 0 {
+                        99
+                    } else if (i / 8) & (1 << (i % 8)) == 0 {
+                        11 + code % (1 << a)
+                    } else {
+                        23 + code % (1 << b)
+                    }
+                })
+                .collect();
+            columns.push(cpu_reference::encode(
+                &input,
+                tree.clone(),
+                ByteOptions::ph(),
+            )?);
+            expected.extend(input);
+        }
+    }
+    let views: Vec<_> = columns.iter().map(EncodedBytes::as_view).collect();
+    // The device and host schedules enter the window kernel at different sizes.
+    workspace::device_verify(
+        &mut Workspace::new(device),
+        &views.repeat(2),
+        &expected.repeat(2),
+    )?;
+    let mut decoder = device.prepare_batch(&views.repeat(8))?;
+    for chunk in decoder.decode_shared()?.chunks(expected.len()) {
+        assert_eq!(chunk, expected);
+    }
+    Ok(())
+}
+
 fn raw_pair_and_staged_sibling(device: &MetalDevice) -> Result<()> {
     // The left grandchild is a raw pair. The right subtree still
     // needs staging, and its addresses must follow the pair tables.
@@ -460,6 +515,7 @@ fn rank_limits_and_inactive_child(device: &MetalDevice) -> Result<()> {
 
 fn reject(device: &MetalDevice, view: BytesView<'_>) -> Result<()> {
     assert!(view.decode().is_err());
+    workspace::device_reject(&mut Workspace::new(device), &[view]);
     let mut decoder = device.prepare(view)?;
     for reference in [false, true] {
         decoder.set_reference(reference);
@@ -535,4 +591,23 @@ fn restage_batches_can_grow_shrink_and_change_routes(device: &MetalDevice) -> Re
         assert_eq!(decoder.decode_shared()?, expected);
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn gpu_parses_block_framing() -> Result<()> {
+    let mut workspace = Workspace::new(&device());
+    workspace::device_framing(&mut workspace)?;
+    workspace::parallel_plans(&mut workspace)
+}
+
+use pivco_metal::MetalWorkspace as Workspace;
+#[path = "../../gpu-support/tests/workspace.rs"]
+mod workspace;
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn shared_workspace() -> Result<()> {
+    let device = device();
+    workspace::check(&mut Workspace::new(&device))
 }

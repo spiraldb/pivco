@@ -4,6 +4,9 @@
 #[cfg(target_os = "macos")]
 #[path = "../../gpu-support/benches/mod.rs"]
 mod bench;
+#[cfg(all(target_os = "macos", not(codspeed_build)))]
+#[path = "../../gpu-support/benches/planning.rs"]
+mod planning;
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -19,6 +22,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let device = MetalDevice::system_default()?.ok_or("No Metal device")?;
     let (name, input, encoded) = bench::load("PIVCO_METAL_INPUT")?;
+    #[cfg(not(codspeed_build))]
+    if std::env::var_os("PIVCO_GPU_PLANNING").is_some() {
+        let mut shared = pivco_metal::MetalWorkspace::new(&device);
+        let wire = encoded.to_bytes()?;
+        shared.input_mut(wire.len())?.copy_from_slice(&wire);
+        return planning::run(
+            &input,
+            &encoded,
+            |out| device.prepare(encoded.as_view())?.decode_into(out),
+            |refresh| {
+                let start = std::time::Instant::now();
+                if refresh {
+                    shared.prepare_batch(std::slice::from_ref(&(0..wire.len())))?;
+                }
+                let result = shared.decode_shared()?;
+                let elapsed = start.elapsed();
+                assert_eq!(result, input);
+                Ok(elapsed)
+            },
+        );
+    }
     let wire = encoded.to_bytes()?;
     let mut decoder = device.prepare(encoded.as_view())?;
     let mut output = vec![0; input.len()];

@@ -56,9 +56,13 @@ kernel void prepare(device const Node* nodes [[buffer(2)]],
                     device atomic_uint* error [[buffer(9)]],
                     constant Counts& c [[buffer(11)]],
                     uint job [[thread_position_in_grid]]) {
-    if (job >= c.jobs) return;
-    if (jobs[job] >= c.nodes) { fail(error); return; }
-    const Node n = nodes[jobs[job]];
+    // A device plan has no index list. Each node owns its rank offset,
+    // with FULL marking nodes that need no bitmap work.
+    if (job >= (c.jobs ? c.jobs : c.nodes)) return;
+    const uint index = c.jobs ? jobs[job] : job;
+    if (index >= c.nodes) { fail(error); return; }
+    if (!c.jobs && nodes[index].rank == FULL) return;
+    const Node n = nodes[index];
     const uint nw = (n.n + 31) / 32, nb = (n.n + 7) / 8;
     if (!n.n || n.n > 32768 || !fits(n.rank, nw, c.words)) { fail(error); return; }
     if (n.kind == 16) {
@@ -182,6 +186,8 @@ inline bool value_at(device const Node* nodes, device const uchar* wire,
     return false;
 }
 
+inline Tile planned_tile(device const Tile* runs, uint count, uint tile);
+
 kernel void decode(device const Node* nodes [[buffer(2)]],
                    device const Tile* tiles [[buffer(4)]],
                    device const uchar* wire [[buffer(0)]],
@@ -191,11 +197,12 @@ kernel void decode(device const Node* nodes [[buffer(2)]],
                    device atomic_uint* error [[buffer(9)]],
                    constant Counts& c [[buffer(11)]],
                    device uchar* output [[buffer(8)]],
+                   constant uint& blocks [[buffer(15)]],
                    uint group [[threadgroup_position_in_grid]],
                    uint lane [[thread_index_in_threadgroup]],
                    uint width [[threads_per_threadgroup]]) {
     if (atomic_load_explicit(error, memory_order_relaxed) || group >= c.tiles) return;
-    const Tile tile = tiles[group];
+    const Tile tile = blocks ? planned_tile(tiles, blocks, group) : tiles[group];
     if (tile.n > 1024 || !fits(tile.out, tile.n, c.output) ||
         !fits(tile.pos, tile.n, 32768)) { fail(error); return; }
     for (uint i = lane; i < tile.n; i += width) {
@@ -230,21 +237,12 @@ constant bool paired_ranks [[function_constant(0)]];
 
 // One SIMD group owns all 32 interleaved states. No other group consumes
 // the bitmap or its ranks until the second dispatch.
-kernel void prepare_simd(
-    device const uchar *body [[buffer(0)]],
-    device const Node *nodes [[buffer(2)]],
-    device const uint *jobs [[buffer(3)]],
-    device const uint *tables [[buffer(5)]],
-    device uint *bitmap [[buffer(6)]],
-    device ushort *ranks [[buffer(7)]],
-    device atomic_uint *error [[buffer(9)]],
-    constant Counts &c [[buffer(11)]],
-    uint job [[threadgroup_position_in_grid]],
-    uint lane [[thread_index_in_simdgroup]]) {
-    Node node = nodes[jobs[job]];
+inline void prepare_node(Node node, uint lane, device const uchar* body,
+        device const uint* tables, device uint* bitmap, device ushort* ranks,
+        device atomic_uint* error, constant Counts& c, threadgroup uint* scratch) {
     uint nw = (node.n + 31) / 32;
     // Largest block is 32768 bits. A final rANS stripe rounds up to 32 bytes.
-    threadgroup uint scratch[1024];
+
     device const uchar *src = body + node.src;
     if (node.kind == 17 || node.kind == 18) {
         for (uint w = lane; w < ((nw + 3) & ~3u); w += 32) scratch[w] = 0;
@@ -350,6 +348,24 @@ kernel void prepare_simd(
         carry = simd_shuffle(before + total, 31);
     }
     if (!lane && node.expected_right != 0xffffffffu && carry != node.expected_right) fail(error);
+}
+
+kernel void prepare_simd(
+    device const uchar *body [[buffer(0)]],
+    device const Node *nodes [[buffer(2)]],
+    device const uint *jobs [[buffer(3)]],
+    device const uint *tables [[buffer(5)]],
+    device uint *bitmap [[buffer(6)]],
+    device ushort *ranks [[buffer(7)]],
+    device atomic_uint *error [[buffer(9)]],
+    constant Counts &c [[buffer(11)]],
+    uint job [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint index = c.jobs ? jobs[job] : job;
+    if (!c.jobs && nodes[index].rank == FULL) return;
+    Node node = nodes[index];
+    threadgroup uint scratch[1024];
+    prepare_node(node, lane, body, tables, bitmap, ranks, error, c, scratch);
 }
 
 constant uint ONES4 = 0x11111111u;
@@ -624,13 +640,13 @@ static inline void store(device uchar* out, uint at, uint count, uint2 v) {
     }
 }
 
-// The host validates framing, constructs the tile ranges and resolves bypasses.
+// Both planners validate framing, construct tile ranges and resolve bypasses.
 // The preceding serial dispatch checks each child population against that
 // framing. Thus every routed position fits its child by induction from the
 // root. Literal pairs require no child indexing. Traversal only reads status
 // and must exit before touching prepared data if preparation failed.
 //
-// The host tags intermediate tiles in the high bit of n. Their destinations
+// Both schedulers tag intermediate tiles in the high bit of n. Their destinations
 // are disjoint runs after the symbol tables. Only later dispatches
 // can read those runs through the same binding.
 static inline device uchar* destination(device uchar* symbols, device uchar* out, thread Tile& tile) {
@@ -639,21 +655,9 @@ static inline device uchar* destination(device uchar* symbols, device uchar* out
     return temporary ? symbols : out;
 }
 
-[[kernel, max_total_threads_per_threadgroup(128)]]
-void decode_direct(device const uint* wire [[buffer(0)]],
-            device uchar* symbols [[buffer(1)]],
-            device const Node* nodes [[buffer(2)]],
-            device const Tile* tiles [[buffer(4)]],
-            device const uint* bitmap [[buffer(6)]],
-            device const ushort* ranks [[buffer(7)]],
-            device uchar* out [[buffer(8)]],
-            device const uint* error [[buffer(9)]],
-            uint group [[threadgroup_position_in_grid]],
-            uint thread_id [[thread_index_in_threadgroup]]) {
-    if (*error) return;
-    Tile tile = tiles[group];
-    out = destination(symbols, out, tile);
-    const uint i = thread_id * 8;
+static inline void direct_tile(device const uint* wire, device uchar* symbols,
+            device const Node* nodes, device const uint* bitmap,
+            device const ushort* ranks, device uchar* out, Tile tile, uint i) {
     if (i >= tile.n) return;
     const uint count = min(8u, tile.n - i);
     const uint at = tile.out + i;
@@ -710,8 +714,26 @@ void decode_direct(device const uint* wire [[buffer(0)]],
     return;
 }
 
+[[kernel, max_total_threads_per_threadgroup(128)]]
+void decode_direct(device const uint* wire [[buffer(0)]],
+            device uchar* symbols [[buffer(1)]],
+            device const Node* nodes [[buffer(2)]],
+            device const Tile* tiles [[buffer(4)]],
+            device const uint* bitmap [[buffer(6)]],
+            device const ushort* ranks [[buffer(7)]],
+            device uchar* out [[buffer(8)]],
+            device const uint* error [[buffer(9)]],
+            uint group [[threadgroup_position_in_grid]],
+            uint thread_id [[thread_index_in_threadgroup]]) {
+    if (*error) return;
+    Tile tile = tiles[group];
+    out = destination(symbols, out, tile);
+    const uint i = thread_id * 8;
+    direct_tile(wire, symbols, nodes, bitmap, ranks, out, tile, i);
+}
+
 // Every tile in a merge queue starts at a nonliteral split with a prepared
-// bitmap. The host resolves bypasses and counts actual splits once per block.
+// bitmap. The host scheduler also counts actual splits once per block.
 static inline void finish_flat(thread const Context& c, Segment s, thread Gather& g) {
     if (!s.mask) return;
     const Node node = c.nodes[s.ref];
@@ -1012,6 +1034,38 @@ static inline void seed_staged_pair(uint a, uint b, uint first, uint second, thr
     g.hi = ha + ((uint4(ranks) >> uint4(16, 20, 24, 28)) & 7u);
 }
 
+// Eight one- or two-bit codes at an arbitrary bit offset fit in one
+// guarded load. Each terminal contributes a contiguous run of codes.
+static inline uint narrow_codes(thread const Context& c, uint4 n, uint pos) {
+    const uint bit = n.x * pos;
+    device const uchar* src = reinterpret_cast<device const uchar*>(c.wire) + n.z;
+    return read32(src + (bit >> 3)) >> (bit & 7);
+}
+
+// Each nibble holds an exclusive rank times the code width (at most
+// 7 * 2 = 14). Select shifts before unpacking, then extract just one
+// code per output. The other branch has already supplied its addresses.
+static inline void emit_narrow_pair(thread const Context& c, uint4 a, uint4 b, Window w,
+                                    uint first, uint second, thread Gather& g) {
+    const uint x = narrow_codes(c, a, w.left);
+    const uint y = narrow_codes(c, b, w.right);
+    const uint left = first * 0x11111110u * a.x;
+    const uint right = second * 0x11111110u * b.x;
+    const uint shifts = left ^ ((left ^ right) & (second * 15u));
+    const uint4 flags = uint4(1, 16, 256, 4096);
+    const uint4 am = uint4((1u << a.x) - 1), bm = uint4((1u << b.x) - 1);
+    const bool4 p = (uint4(second) & flags) != 0u;
+    const bool4 q = (uint4(second >> 16) & flags) != 0u;
+    const uint4 sl = (uint4(shifts) >> uint4(0, 4, 8, 12)) & 15u;
+    const uint4 sh = (uint4(shifts) >> uint4(16, 20, 24, 28)) & 15u;
+    const uint4 lo = select(uint4(a.w), uint4(b.w), p) +
+                     ((select(uint4(x), uint4(y), p) >> sl) & select(am, bm, p));
+    const uint4 hi = select(uint4(a.w), uint4(b.w), q) +
+                     ((select(uint4(x), uint4(y), q) >> sh) & select(am, bm, q));
+    g.lo = select(g.lo, lo, (uint4(first | second) & flags) != 0u);
+    g.hi = select(g.hi, hi, (uint4((first | second) >> 16) & flags) != 0u);
+}
+
 // Large queues assign one aligned root word to each lane. Both child
 // windows and the terminal descriptors serve up to four eight-byte runs.
 [[kernel, max_total_threads_per_threadgroup(32)]]
@@ -1089,8 +1143,12 @@ void decode_windows(device const uint* wire [[buffer(0)]],
             emit(c, rl, Segment{0, right.left, r ^ rr_mask}, g);
             emit(c, rr, Segment{0, right.right, rr_mask}, g);
         }
-        emit(c, ll, Segment{0, left.left, l ^ lr_mask}, g);
-        emit(c, lr, Segment{0, left.right, lr_mask}, g);
+        if (ll.x >= 1 && ll.x <= 2 && lr.x >= 1 && lr.x <= 2 && !(ll.y | lr.y)) {
+            emit_narrow_pair(c, ll, lr, left, l ^ lr_mask, lr_mask, g);
+        } else {
+            emit(c, ll, Segment{0, left.left, l ^ lr_mask}, g);
+            emit(c, lr, Segment{0, left.right, lr_mask}, g);
+        }
         store(out, at, count, lookup(symbols, g.lo, g.hi));
         if (remaining <= 8) break;
         const uint n = popcount(r);
@@ -1141,3 +1199,183 @@ void decode_simd(device const uint* wire [[buffer(0)]],
     out = destination(symbols, out, tile);
     merge_tile<4>(c, tile, i, out, error, pending + thread_id);
 }
+
+// GPU counterpart of schedule.rs. A thread owns one validated tree.
+// Direct and general runs read only original data. The last three queues
+// merge two levels each, deepest first. Counters double as indirect grids.
+struct Queues {
+    device const Node* nodes;
+    device Tile* tiles;
+    device Merge* merges;
+    device atomic_uint* grids;
+    device uchar* symbols;
+    uint stride, identity, cursor, budget;
+};
+
+static inline void enqueue(thread Queues& q, uint queue, uint root, uint out, uint n, bool temp) {
+    uint count = (n + 1023) / 1024;
+    uint groups = queue == 1 ? 4 : 1;
+    uint start = atomic_fetch_add_explicit(q.grids + queue * 4, groups * count,
+                                           memory_order_relaxed) / groups;
+    for (uint i = 0; i < count; ++i) {
+        uint pos = i * 1024;
+        q.tiles[queue * q.stride + start + i] =
+            Tile{root, pos, out + pos, min(n - pos, 1024u) | (temp ? LEAF : 0)};
+    }
+}
+
+static inline bool split_at(device const Node* nodes, uint id) {
+    return !(id & LEAF) && is_split(nodes[id].kind);
+}
+
+static inline bool at_most_two(device const Node* nodes, uint id) {
+    if (!split_at(nodes, id)) return true;
+    const Node n = nodes[id];
+    for (uint i = 0; i < 2; ++i) {
+        uint child = i ? n.right : n.left;
+        if (split_at(nodes, child) &&
+            (split_at(nodes, nodes[child].left) || split_at(nodes, nodes[child].right))) return false;
+    }
+    return true;
+}
+
+// Reserve only the grandchildren that need decoded scratch. A wide
+// subtree can often merge directly from packed terminals. Reserve all
+// siblings before descending so a deeper pass cannot take their space.
+template<uint pass>
+static inline bool schedule_merge(thread Queues& q, uint id, uint out) {
+    const Node root = q.nodes[id];
+    uint bytes = 0;
+    Merge m = {};
+    m.src = root.src;
+    m.rank = root.rank;
+    m.kind = root.kind;
+    for (uint side = 0; side < 2; ++side) {
+        const uint child = side ? root.right : root.left;
+        const bool split = split_at(q.nodes, child);
+        Branch branch = {FULL, 0};
+        uint a = child, b = LEAF;
+        if (split) {
+            const Node n = q.nodes[child];
+            a = n.left;
+            b = n.right;
+            const bool pair = n.kind == 16 && (a & b & LEAF);
+            branch = Branch{n.src, pair ? FULL : n.rank};
+            if (n.kind == 16) m.raw_children |= 1 << side;
+        }
+        if (side) m.right = branch;
+        else m.left = branch;
+        for (uint j = 0; j < 2; ++j) {
+            const uint ref = j ? b : a;
+            uint4 t;
+            if (ref & LEAF) {
+                t = uint4(0, 0, 0, q.identity + (ref & 255));
+            } else {
+                const Node n = q.nodes[ref];
+                if (!is_split(n.kind)) {
+                    const uint d = n.kind & 127;
+                    const uint tile = d == 4 ? 128 : (d == 2 || d == 6 ? 256 : 512);
+                    t = uint4(d, n.kind >= 128 ? n.n & ~(tile - 1) : 0, n.src, n.aux);
+                } else if (n.kind == 16 && (n.left & n.right & LEAF)) {
+                    const uint aux = q.identity + 256 + 2 * ref;
+                    q.symbols[aux] = uchar(n.left);
+                    q.symbols[aux + 1] = uchar(n.right);
+                    t = uint4(1, 0, n.src, aux);
+                } else {
+                    // Keep the node reference until this merge fits.
+                    t = uint4(10, 0, ref, 0);
+                    bytes += n.n;
+                }
+            }
+            if (!side && !j) m.ll = t;
+            if (!side && j) m.lr = t;
+            if (side && !j) m.rl = t;
+            if (side && j) m.rr = t;
+        }
+    }
+    if (bytes > q.budget) return false;
+    q.budget -= bytes;
+    for (uint j = 0; j < 4; ++j) {
+        thread uint4& t = j == 0 ? m.ll : j == 1 ? m.lr : j == 2 ? m.rl : m.rr;
+        if (t.x != 10) continue;
+        const uint ref = t.z;
+        const Node n = q.nodes[ref];
+        const uint start = (q.cursor + 7) & ~7u;
+        q.cursor = start + n.n;
+        t.z = start;
+        if (n.left & n.right & LEAF) {
+            enqueue(q, 0, ref, start, n.n, true);
+            continue;
+        }
+        if constexpr (pass > 3) {
+            if (schedule_merge<pass - 1>(q, ref, start)) continue;
+        }
+        const bool shallow = at_most_two(q.nodes, n.left) && at_most_two(q.nodes, n.right);
+        enqueue(q, shallow ? 2 : 1, ref, start, n.n, true);
+    }
+    q.merges[id] = m;
+    enqueue(q, pass, id, out, root.n, pass != 5);
+    return true;
+}
+
+kernel void schedule_blocks(device uchar* symbols [[buffer(1)]],
+            device const Node* nodes [[buffer(2)]],
+            device Tile* runs [[buffer(4)]],
+            device atomic_uint* status [[buffer(9)]],
+            device Merge* merges [[buffer(10)]],
+            constant Counts& c [[buffer(11)]],
+            constant uint& blocks [[buffer(15)]],
+            uint i [[thread_position_in_grid]]) {
+    if (i < 256) symbols[c.symbols + i] = uchar(i);
+    if (i >= blocks || atomic_load_explicit(status, memory_order_relaxed)) return;
+    const Tile run = runs[i];
+    // The identity table and raw-pair alphabets precede the scratch.
+    // Disjoint intervals include alignment at all three depths.
+    // Root grandchildren sum to at most run.n, so the root always fits.
+    const uint start = c.symbols + 256 + 2 * c.nodes + run.out
+                     + 8 * (4 + 16 + 64) * i;
+    const uint stride = atomic_load_explicit(status + 1, memory_order_relaxed);
+    Queues q = {nodes, runs + blocks, merges, status + 4, symbols,
+                stride, c.symbols, start, run.n};
+    if (!split_at(nodes, run.root) || (nodes[run.root].left & nodes[run.root].right & LEAF)) {
+        enqueue(q, 0, run.root, run.out, run.n, false);
+    } else {
+        schedule_merge<5>(q, run.root, run.out);
+    }
+}
+
+// Small batches and plans exceeding the indirect buffer limits use a
+// single traversal dispatch. Select direct or general decode per tile.
+[[kernel, max_total_threads_per_threadgroup(32)]]
+void decode_planned(device const uint* wire [[buffer(0)]],
+            device uchar* symbols [[buffer(1)]],
+            device const Node* nodes [[buffer(2)]],
+            device const Tile* tiles [[buffer(4)]],
+            device const uint* bitmap [[buffer(6)]],
+            device const ushort* ranks [[buffer(7)]],
+            device uchar* out [[buffer(8)]],
+            device const uint* error [[buffer(9)]],
+            constant uint& blocks [[buffer(15)]],
+            uint group [[threadgroup_position_in_grid]],
+            uint lane [[thread_index_in_simdgroup]]) {
+    if (*error) return;
+    const Tile tile = planned_tile(tiles, blocks, group / 4);
+    const uint i = ((group & 3) * 32 + lane) * 8;
+    bool direct = (tile.root & LEAF) != 0;
+    if (!direct) {
+        const Node root = nodes[tile.root];
+        direct = !is_split(root.kind) || (root.left & root.right & LEAF);
+    }
+    threadgroup Segment pending[32 * 8];
+    if (direct) {
+        direct_tile(wire, symbols, nodes, bitmap, ranks, out, tile, i);
+    } else {
+        const Context c = {wire, symbols, nodes, bitmap, ranks};
+        merge_tile<4>(c, tile, i, out, error, pending + lane);
+    }
+}
+
+// Runtime compilation appends the same parser from Rust's include_str!.
+#ifndef PIVCO_EMBEDDED
+#include "../../gpu-support/plan.h"
+#endif

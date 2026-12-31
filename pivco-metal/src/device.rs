@@ -35,6 +35,11 @@ pub(crate) struct Context {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pub tables: Buffer,
+    pub planner: Result<Pipeline>,
+    pub serial_planner: Result<Pipeline>,
+    pub schedule: Result<Pipeline>,
+    pub planned_walk: Result<Pipeline>,
+    pub plan_prepare: Result<Pipeline>,
     pub prepare: Pipeline,
     pub decode: Pipeline,
     pub simd: Result<[SimdPipelines; 2]>,
@@ -55,13 +60,23 @@ impl MetalDevice {
                 .ok_or_else(|| Error::Backend("Metal queue allocation failed".into()))?;
             let library = device
                 .newLibraryWithSource_options_error(
-                    &NSString::from_str(include_str!("decode.metal")),
+                    &NSString::from_str(concat!(
+                        "#define PIVCO_EMBEDDED 1\n",
+                        include_str!("decode.metal"),
+                        "\n",
+                        include_str!("../../gpu-support/plan.h")
+                    )),
                     None,
                 )
                 .map_err(|e| Error::Backend(format!("Metal shader compilation failed: {e}")))?;
+            let serial_planner = pipeline(&device, &library, "plan_serial");
+            let planner = pipeline(&device, &library, "plan_blocks");
             let prepare = pipeline(&device, &library, "prepare")?;
             let decode = pipeline(&device, &library, "decode")?;
             let simd = simd_pipelines(&device, &library);
+            let plan_prepare = specialized_pipeline(&device, &library, "plan_prepare", false);
+            let schedule = pipeline(&device, &library, "schedule_blocks");
+            let planned_walk = specialized_pipeline(&device, &library, "decode_planned", false);
             let tables = pivco::gpu::rans_tables();
             let tables_buffer = allocate(&device, size_of_val(tables.as_slice()), SHARED)?;
             upload(&tables_buffer, &tables);
@@ -71,6 +86,11 @@ impl MetalDevice {
                 library,
                 tables: tables_buffer,
                 simd,
+                planner,
+                serial_planner,
+                schedule,
+                planned_walk,
+                plan_prepare,
                 prepare,
                 decode,
             }))))
@@ -241,28 +261,7 @@ fn simd_pipelines(
     }
     let direct = pipeline(device, library, "decode_direct")?;
     let specialize = |paired: bool| -> Result<SimdPipelines> {
-        let constants = MTLFunctionConstantValues::new();
-        // SAFETY: constant 0 is a Metal bool. Metal copies this byte
-        // while the local value is still alive.
-        unsafe {
-            constants.setConstantValue_type_atIndex(
-                core::ptr::NonNull::from(&paired).cast(),
-                MTLDataType::Bool,
-                0,
-            );
-        }
-        let make = |name: &str| {
-            let function = library
-                .newFunctionWithName_constantValues_error(&NSString::from_str(name), &constants)
-                .map_err(|e| {
-                    Error::Backend(format!("Metal specialization failed for {name}: {e}"))
-                })?;
-            device
-                .newComputePipelineStateWithFunction_error(&function)
-                .map_err(|e| {
-                    Error::Backend(format!("Metal pipeline creation failed for {name}: {e}"))
-                })
-        };
+        let make = |name| specialized_pipeline(device, library, name, paired);
         Ok((
             make("prepare_simd")?,
             [
@@ -288,4 +287,28 @@ fn simd_pipelines(
         .ok_or_else(|| {
             Error::Backend("Metal pipeline limits do not support 32-lane SIMD decoding".into())
         })
+}
+
+fn specialized_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    name: &str,
+    paired: bool,
+) -> Result<Pipeline> {
+    let constants = MTLFunctionConstantValues::new();
+    // SAFETY: constant 0 is a Metal bool. Metal copies this byte
+    // while the local value is still alive.
+    unsafe {
+        constants.setConstantValue_type_atIndex(
+            core::ptr::NonNull::from(&paired).cast(),
+            MTLDataType::Bool,
+            0,
+        );
+    }
+    let function = library
+        .newFunctionWithName_constantValues_error(&NSString::from_str(name), &constants)
+        .map_err(|e| Error::Backend(format!("Metal specialization failed for {name}: {e}")))?;
+    device
+        .newComputePipelineStateWithFunction_error(&function)
+        .map_err(|e| Error::Backend(format!("Metal pipeline creation failed for {name}: {e}")))
 }
