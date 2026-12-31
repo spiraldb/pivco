@@ -378,3 +378,17 @@ Sample whole, aligned blocks in their original order so only the final
 block can be short. The estimate covers the sample alone.
 Screening reuses a single encoded buffer. Use `--measure` on the full column
 to check round trips and time decode. A sample can miss rare symbols.
+
+## Check the size floor on small alphabets
+
+```sh
+python3 -B tools/oracle/exhaustive.py .bench-data/bytes/hits.AdvEngineID.u8 --out sizes.json
+```
+
+For one to six observed symbols this visits every ordering, binary tree
+shape and legal flat layout. It encodes the full input for each tree and
+round-trips one minimum. The output records the size of each tree and the
+input and worker identities. Five symbols give 2,160 trees and six give
+38,880. The guarantee applies to size for the observed alphabet with one
+tree, 32 KiB blocks and the specified bitmap mode. It excludes padding
+with absent symbols, segmentation and decode speed.
