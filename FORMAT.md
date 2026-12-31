@@ -113,7 +113,7 @@ The crate lists the values each version adds in `FormatVersion::tree_opcodes`,
 A test fails if a parser accepts a value that no version lists.
 
 A stream needs the newest version among the values it uses. Writers take a target version
-([`ByteOptions::with_version`](src/bytes.rs), default the newest) and fail rather than
+([`Compressor::with_max_version`](src/compressor.rs), default the newest) and fail rather than
 write a value newer than the target.
 
 - A byte container stores the version its contents need in header byte `4`. Readers reject a
@@ -121,7 +121,7 @@ write a value newer than the target.
   opcodes are newer than the stored version.
 - A host that stores independent buffers, such as a columnar array, records the version
   itself, for example in its encoding’s identifier. It accepts a stream only if
-  [`BytesView::version`](src/bytes.rs) is at most that version. Versions are ordered, oldest
+  [`BytesView::version`](src/bytes/view.rs) is at most that version. Versions are ordered, oldest
   first.
 
 Readers check tree opcodes and feature bits against the version once per stream. Version `1`

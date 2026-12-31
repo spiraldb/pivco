@@ -137,6 +137,9 @@ For custom depth and effort, build a tree with
 `PivcoTree::from_histogram_with_options` and pass it to
 `EncodedBytes::encode_with_tree`.
 
+See the [public function and method index](PUBLIC_API.md) for entry points and
+[Extending Pivco](ARCHITECTURE.md) for module boundaries and testing.
+
 ## Stability & Versioning
 
 > [!WARNING]
