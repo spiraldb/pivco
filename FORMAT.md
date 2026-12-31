@@ -5,6 +5,9 @@ SPDX-FileCopyrightText: Copyright 2026 SpiralDB, Inc. and the Vortex contributor
 
 # PIVCO wire format
 
+[Experimental formats](docs/unstable-formats.md) use a separate magic and API.
+They are outside the numbered format registry.
+
 This document defines the bytes that `pivco` writes and the rules for extending them. The
 [`wire`](src/wire.rs) module parses and writes every field whose unlisted values are reserved:
 tree opcodes ([`TreeOpcode`]), bitmap markers ([`BitmapMarker`]) and the byte container header

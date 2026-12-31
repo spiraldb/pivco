@@ -124,6 +124,8 @@ mod search;
 mod simd;
 mod strategy;
 mod tree;
+#[cfg(feature = "unstable-formats")]
+pub mod unstable;
 mod vertical;
 mod wire;
 
