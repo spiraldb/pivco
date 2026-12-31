@@ -14,6 +14,13 @@ class BudgetTests(unittest.TestCase):
         )
         self.assertEqual(budgets.candidates(trial), ["a", "b", "c"])
 
+    def test_wide_trials_include_all_timed_edits(self):
+        trial = dict(
+            measurements=[dict(tree="a")],
+            history=[dict(guided={"b": {}}, wide={"c": {}}, blocks=[0], screened=64)],
+        )
+        self.assertEqual(budgets.candidates(trial), ["a", "b", "c"])
+
     def test_fallback_freezes_winner_before_replay(self):
         calls = []
 

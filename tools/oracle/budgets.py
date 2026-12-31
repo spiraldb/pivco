@@ -17,7 +17,7 @@ def candidates(pin):
     """Use only identities from old runs, including both refinement arms."""
     trees = {r["tree"] for r in pin["measurements"]}
     for step in pin.get("history", []):
-        for arm in ("guided", "random"):
+        for arm in ("guided", "random", "wide"):
             trees.update(step.get(arm, {}))
     trees.discard("@default")
     return sorted(trees)

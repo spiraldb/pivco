@@ -181,8 +181,8 @@ def refine(args, worker, system, source, dest):
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def parser_for(description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument(
         "--against", type=Path, required=True, help="directory of seed pins"
@@ -200,6 +200,10 @@ def main():
         choices=["neon", "avx2", "avx512"],
         help="defaults to the worker's choice for this host",
     )
+    return parser
+
+
+def run(parser, experiment, check_inputs=None):
     args = parser.parse_args()
     if min(args.width, args.steps) < 1 or args.rounds < 4 or args.rounds % 4:
         parser.error("positive steps and width, rounds a positive multiple of four")
@@ -211,6 +215,8 @@ def main():
         parser.error("require distinct filenames")
     if args.out.exists():
         parser.error("choose a new output directory")
+    if check_inputs:
+        check_inputs(args, files)
     worker = oracle.build()
     args.backend = args.backend or oracle.default_backend(
         subprocess.run([worker, "--help"], check=True, capture_output=True, text=True).stdout
@@ -224,8 +230,8 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / file.name
             source.write_bytes(file.read_bytes())
-            refine(args, worker, system, source, args.out)
+            experiment(args, worker, system, source, args.out)
 
 
 if __name__ == "__main__":
-    main()
+    run(parser_for(__doc__), refine)
