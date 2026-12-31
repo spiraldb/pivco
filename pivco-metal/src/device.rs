@@ -35,6 +35,7 @@ pub(crate) struct Context {
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pub tables: Buffer,
+    pub simd_planning: bool,
     pub planner: Result<Pipeline>,
     pub serial_planner: Result<Pipeline>,
     pub schedule: Result<Pipeline>,
@@ -74,6 +75,10 @@ impl MetalDevice {
             let prepare = pipeline(&device, &library, "prepare")?;
             let decode = pipeline(&device, &library, "decode")?;
             let simd = simd_pipelines(&device, &library);
+            // With shader validation the Apple Paravirtual GPU can complete
+            // a grouped plan and decode with untouched output and no error.
+            // Use separate GPU passes there. Host-planned SIMD still works.
+            let simd_planning = simd.is_ok() && !device.name().to_string().contains("Paravirtual");
             let plan_prepare = specialized_pipeline(&device, &library, "plan_prepare", false);
             let schedule = pipeline(&device, &library, "schedule_blocks");
             let planned_walk = specialized_pipeline(&device, &library, "decode_planned", false);
@@ -86,6 +91,7 @@ impl MetalDevice {
                 library,
                 tables: tables_buffer,
                 simd,
+                simd_planning,
                 planner,
                 serial_planner,
                 schedule,
