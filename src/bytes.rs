@@ -2778,6 +2778,14 @@ impl<'a> ContainerView<'a> {
         (self.offsets.len() / ENTRY_SIZE).saturating_sub(1)
     }
 
+    /// Absolute starts of the validated directory, bodies and headers in a GPU input.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn stream_offsets(&self, end: u32) -> (u32, u32, u32) {
+        let headers = end - self.headers.len() as u32;
+        let bodies = headers - self.bodies.len() as u32;
+        (bodies - self.offsets.len() as u32, bodies, headers)
+    }
+
     /// Index of the tree that codes block `block_idx`.
     #[inline]
     pub(crate) fn block_tree(&self, block_idx: usize) -> usize {
