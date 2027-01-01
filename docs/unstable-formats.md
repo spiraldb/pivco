@@ -51,8 +51,8 @@ that tree. These entries are separate from a codec's own probability or
 Huffman tables.
 
 Point lookups and predicates materialize each affected experimental block.
-Packed codes can require temporary storage. GPU decode rejects experimental
-blocks.
+The decoder allocates a packed-code buffer on demand and reuses it for
+subsequent blocks in the same workspace. GPU decode rejects experimental blocks.
 
 ## Container and block headers
 

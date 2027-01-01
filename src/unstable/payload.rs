@@ -155,13 +155,23 @@ impl Selector<'_> {
 }
 
 pub(crate) const FLAT: u8 = 0x50;
+// The optional record identifies a preorder node using a single byte.
+const _: () = assert!(crate::tree::MAX_TREE_NODES <= u8::MAX as usize + 1);
 
-/// A flat node is terminal. One allocation can serve all depths in one block,
+/// Flat nodes are terminal, so one buffer serves all depths and blocks
 /// independently of the scratch reserved for pending bitmap merges.
 #[derive(Default)]
 pub(crate) struct FlatScratch(Vec<MaybeUninit<u8>>);
 
 impl FlatScratch {
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.0.capacity()
+    }
+
     pub(crate) fn read(
         &mut self,
         header: &[u8],

@@ -73,13 +73,17 @@ impl DecodeWorkspace {
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
-        let (root_buf, scratch) = if tree.has_vec_vec {
-            self.pair(block_len)
-        } else {
-            (self.root(block_len), &mut [][..])
-        };
+        let (root_buf, scratch, flat) = self.symbols(block_len, tree.has_vec_vec);
         if block.headers.first() == Some(&crate::unstable::BLOCK_TAG) {
-            decode_experimental(lvl, tree, block_len, block, root_buf, scratch, trace)?;
+            decode_experimental(
+                lvl,
+                tree,
+                block_len,
+                block,
+                root_buf,
+                (scratch, flat),
+                trace,
+            )?;
             return Ok(&root_buf[..block_len]);
         }
         if let Some(res) = try_decode_trivial_root(
@@ -131,24 +135,21 @@ impl DecodeWorkspace {
             out[..block_len].copy_from_slice(decoded);
             return Ok(());
         }
-        let scratch = if !tight && tree.has_vec_vec {
-            aligned_symbols(self.buffer(scratch_capacity(block_len)), SCRATCH_SYM_OFFSET)
+        let (scratch, flat) = if !tight && tree.has_vec_vec {
+            let (buf, flat) = self.buffers(scratch_capacity(block_len));
+            (aligned_symbols(buf, SCRATCH_SYM_OFFSET), flat)
         } else {
-            &mut []
+            (&mut [][..], &mut self.flat)
         };
         if experimental {
-            return decode_experimental(lvl, tree, block_len, block, out, scratch, &mut ());
+            return decode_experimental(lvl, tree, block_len, block, out, (scratch, flat), &mut ());
         }
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
         let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, &mut no_trace);
         if tight {
-            let (root_buf, scratch) = if tree.has_vec_vec {
-                self.pair(block_len)
-            } else {
-                (self.root(block_len), &mut [][..])
-            };
+            let (root_buf, scratch, _) = self.symbols(block_len, tree.has_vec_vec);
             dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
             dec.finish()
         } else {
@@ -166,7 +167,7 @@ fn decode_experimental(
     len: usize,
     block: ByteBlock<'_>,
     out: &mut [u8],
-    scratch: &mut [u8],
+    (scratch, flat): (&mut [u8], &mut crate::unstable::FlatScratch),
     trace: &mut impl Trace,
 ) -> Result<()> {
     trace.header_field(0, 1, Field::ExperimentalBlock);
@@ -175,10 +176,9 @@ fn decode_experimental(
         "Pivco block body must be 4-byte aligned"
     );
     let mut bitmap = [MaybeUninit::uninit(); MAX_BM_BYTES];
-    let mut flat = crate::unstable::FlatScratch::default();
     let mut dec = DirectDec::new(lvl, tree, block.headers, block.body, &mut bitmap, trace);
     dec.hcur = 1;
-    dec.experimental = Some(&mut flat);
+    dec.experimental = Some(flat);
     dec.subtree(0, len, out, scratch)?;
     dec.finish()
 }
