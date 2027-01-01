@@ -76,5 +76,11 @@ the original packed bits.
 
 ## Nibble FSE (`0x42`)
 
-A `u16` symbol mask precedes normalized counts with the final count implied.
-The payload uses eight interleaved 7-bit states and a stop bit.
+A little-endian `u16` mask marks the present nibbles. Each set bit in
+ascending order contributes a one-byte frequency, except the last whose
+frequency brings the total to 128. All present frequencies must be positive.
+
+Each packed byte contributes its low nibble first, then its high nibble.
+Eight interleaved lanes decode four bytes per round. The reverse bitstream
+ends with eight 7-bit states and a stop bit. The last round advances only
+the lanes needed to finish the region.

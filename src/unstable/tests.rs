@@ -220,6 +220,7 @@ fn fitted_tree_obeys_the_limit() -> Result<()> {
 
 #[test]
 fn nibble_requires_explicit_selection() -> Result<()> {
+    assert!(Codec::ALL.starts_with(Codec::DEFAULT));
     assert!(Codec::ALL.contains(&Codec::Nibble));
     assert!(!Codec::DEFAULT.contains(&Codec::Nibble));
     // Skewed four-bit patterns favor the nibble model over byte codes.
@@ -232,24 +233,29 @@ fn nibble_requires_explicit_selection() -> Result<()> {
             [u8::from(seed.is_multiple_of(8)); 4]
         })
         .collect();
-    let default = Compressor::new()
-        .with_max_version(Unstable)
-        .compress(&input, Strategy::Balanced)?;
-    assert_eq!(default, super::compress_with(&input, Codec::DEFAULT)?);
+    let mut writer = Compressor::new().with_max_version(Unstable);
+    let default = super::compress_with(&input, Codec::DEFAULT)?;
+    assert_eq!(writer.compress(&input, Strategy::Balanced)?, default);
+    let tree = writer.fit_tree(&input, Strategy::Balanced)?;
+    let mut fitted = Vec::new();
+    writer.compress_with_tree_into(&input, &tree, &mut fitted)?;
+    assert_eq!(fitted, default);
+    let owned =
+        EncodedBytes::encode_with_options(&input, ByteOptions::pha().with_version(Unstable))?;
+    assert_eq!(owned.to_bytes()?, default);
     let wire = super::compress_with(&input, &[Codec::Nibble])?;
     let has_nibble = |bytes: &[u8]| {
-        inspect_bytes_with_max_version(bytes, Unstable)
-            .regions
-            .iter()
-            .any(|r| {
-                matches!(
-                    r.field,
-                    Field::ExperimentalPayload {
-                        codec: Codec::Nibble,
-                        ..
-                    }
-                )
-            })
+        let layout = inspect_bytes_with_max_version(bytes, Unstable);
+        assert_eq!(layout.error, None);
+        layout.regions.iter().any(|r| {
+            matches!(
+                r.field,
+                Field::ExperimentalPayload {
+                    codec: Codec::Nibble,
+                    ..
+                }
+            )
+        })
     };
     assert!(!has_nibble(&default));
     assert!(has_nibble(&wire));

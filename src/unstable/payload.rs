@@ -30,7 +30,8 @@ macro_rules! codecs {
         }
 
         impl Codec {
-            /// All registered candidates, including opt-in codecs for [`super::compress_with`].
+            /// [`Self::DEFAULT`] followed by opt-in codecs, in tie-breaking order
+            /// when passed to [`super::compress_with`].
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
 
             pub(crate) fn parse(id: u8) -> Result<Self> {
@@ -60,6 +61,7 @@ codecs! {
         /// Nibble FSE with a per-region distribution. Requires explicit selection.
         Nibble = 0x42 => nibble,
     }
+    // Default candidates, in trial order.
     /// Lagged XOR residuals under byte masks.
     Xor = 0x40 => xor,
     // Try small alphabets before models with context tables.

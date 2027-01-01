@@ -353,6 +353,25 @@ mod tests {
     }
 
     #[test]
+    fn nibble_partial_group_corruption_miri() {
+        // Unequal frequencies exercise variable widths and a six-lane tail.
+        let src = [0, 1, 0x12, 0, 3, 0, 0x10, 0, 0, 0x21, 0x13, 1, 0, 0, 0x30];
+        let mut wire = Vec::new();
+        assert!(encode(&src, usize::MAX, &mut wire));
+        let mut scratch = [MaybeUninit::uninit(); 15];
+        let bits = src.len() * 8;
+        for i in 0..wire.len() {
+            assert!(decode(&wire[..i], bits, &mut scratch).is_err());
+            for shift in 0..8 {
+                // A changed bit can still describe a valid stream.
+                wire[i] ^= 1 << shift;
+                let _ = decode(&wire, bits, &mut scratch);
+                wire[i] ^= 1 << shift;
+            }
+        }
+    }
+
+    #[test]
     fn nibble_rejects_unused_bits_and_nonterminal_states() {
         let mut data = vec![];
         assert!(encode(&[0x11; 32], 10, &mut data));
