@@ -22,7 +22,18 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
 pub(crate) use arch::Level;
+pub(crate) use arch::expand_xor;
 pub(crate) use arch::level;
+
+#[inline]
+pub(crate) fn expand_xor_scalar(mut m: u8, src: &[u8]) -> u64 {
+    let mut word = 0u64;
+    for &b in &src[..m.count_ones() as usize] {
+        word |= u64::from(b) << (8 * m.trailing_zeros());
+        m &= m - 1;
+    }
+    word
+}
 
 // Each codec operation reads a `Level` once and passes it down. Budgeted compression
 // composes several such operations. Each `arch` function matches without a wildcard arm.

@@ -3,6 +3,8 @@
 
 //! Targets without SIMD kernels run the portable version of every op.
 
+pub(crate) use super::expand_xor_scalar as expand_xor;
+
 /// The only level on this target: portable code. Ops take it to share the SIMD arches' signatures.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Level(());

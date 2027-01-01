@@ -78,6 +78,10 @@ impl DecodeWorkspace {
         } else {
             (self.root(block_len), &mut [][..])
         };
+        if block.headers.first() == Some(&crate::unstable::BLOCK_TAG) {
+            decode_experimental(lvl, tree, block_len, block, root_buf, scratch, trace)?;
+            return Ok(&root_buf[..block_len]);
+        }
         if let Some(res) = try_decode_trivial_root(
             lvl,
             tree,
@@ -112,13 +116,29 @@ impl DecodeWorkspace {
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
-        if let Some(res) =
-            try_decode_trivial_root(lvl, tree, block_len, block, &mut out[..block_len], &mut ())
+        let experimental = block.headers.first() == Some(&crate::unstable::BLOCK_TAG);
+        if !experimental
+            && let Some(res) =
+                try_decode_trivial_root(lvl, tree, block_len, block, &mut out[..block_len], &mut ())
         {
             return res;
         }
         let tight = out.len() - block_len < MERGE_OVERREAD
             && crate::simd::merges_need_overread(lvl, tree.has_vec_vec);
+        if experimental && tight {
+            // The general walk may merge in place with padded vector loads.
+            let decoded = self.decode_block_symbols(lvl, tree, block_len, block)?;
+            out[..block_len].copy_from_slice(decoded);
+            return Ok(());
+        }
+        let scratch = if !tight && tree.has_vec_vec {
+            aligned_symbols(self.buffer(scratch_capacity(block_len)), SCRATCH_SYM_OFFSET)
+        } else {
+            &mut []
+        };
+        if experimental {
+            return decode_experimental(lvl, tree, block_len, block, out, scratch, &mut ());
+        }
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
@@ -132,14 +152,34 @@ impl DecodeWorkspace {
             dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
             dec.finish()
         } else {
-            let scratch = if tree.has_vec_vec {
-                aligned_symbols(self.buffer(scratch_capacity(block_len)), SCRATCH_SYM_OFFSET)
-            } else {
-                &mut []
-            };
             dec.decode_root(block_len, out, scratch)
         }
     }
+}
+
+/// Tagged blocks can put a record on any node, even a flat or two-leaf
+/// root. Walk them without probing the stable fused shapes. Keep the prefix
+/// in the header slice so all trace offsets stay relative to the block.
+fn decode_experimental(
+    lvl: Level,
+    tree: &PivcoTree,
+    len: usize,
+    block: ByteBlock<'_>,
+    out: &mut [u8],
+    scratch: &mut [u8],
+    trace: &mut impl Trace,
+) -> Result<()> {
+    trace.header_field(0, 1, Field::ExperimentalBlock);
+    pivco_ensure!(
+        block.body.len().is_multiple_of(4),
+        "Pivco block body must be 4-byte aligned"
+    );
+    let mut bitmap = [MaybeUninit::uninit(); MAX_BM_BYTES];
+    let mut dec = DirectDec::new(lvl, tree, block.headers, block.body, &mut bitmap, trace);
+    dec.hcur = 1;
+    dec.experimental = true;
+    dec.subtree(0, len, out, scratch)?;
+    dec.finish()
 }
 
 /// Fast path for roots without internal children (single leaf, flat, or leaf pair), decoding
@@ -479,6 +519,10 @@ pub(crate) fn trace_block_framing(
     block: ByteBlock<'_>,
     trace: &mut impl Trace,
 ) -> Result<u8> {
+    pivco_ensure!(
+        block.headers.first() != Some(&crate::unstable::BLOCK_TAG),
+        "GPU decoding does not support experimental blocks"
+    );
     block.check_root(tree)?;
     let mut dec = DirectDec::with_fold(tree, block.headers, block.body, trace, DeviceDepth);
     let depth = dec.subtree(0, len, &mut DeviceDepth, &mut DeviceDepth)?;
@@ -497,6 +541,7 @@ struct DirectDec<'a, T: Trace, F = Cpu<'a>> {
     bcur: usize,
     trace: &'a mut T,
     err: Option<crate::Error>,
+    experimental: bool,
 }
 
 impl<'a, T: Trace> DirectDec<'a, T> {
@@ -749,6 +794,7 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
             trace,
             fold,
             err: None,
+            experimental: false,
         }
     }
 
@@ -785,6 +831,41 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         reason = "propagate the leaf-pair flag to the wire parser"
     )]
     fn parse(&mut self, pair: bool, len: usize) -> Result<ParsedNode<'a>> {
+        if self.experimental
+            && let Some(&id) = self.hdr.get(self.hcur)
+            && crate::unstable::BITMAP_TAGS.contains(&id)
+        {
+            let codec = crate::unstable::Codec::parse(id)?;
+            self.trace
+                .header_field(self.hcur, self.hcur + 1, Field::ExperimentalCodec(codec));
+            self.hcur += 1;
+            let n_right = if pair {
+                0
+            } else {
+                let right = super::read_hdr_u16(self.hdr, &mut self.hcur)?;
+                self.trace
+                    .header_field(self.hcur - 2, self.hcur, Field::NRight(right));
+                self.trace.routed(usize::from(right));
+                pivco_ensure!(
+                    right > 0 && usize::from(right) < len,
+                    "Invalid experimental right count"
+                );
+                right
+            };
+            let size = super::read_hdr_u16(self.hdr, &mut self.hcur)?;
+            self.trace
+                .header_field(self.hcur - 2, self.hcur, Field::ExperimentalLen(size));
+            let end = self.bcur + usize::from(size);
+            pivco_ensure!(end <= self.body.len(), "Truncated experimental bitmap");
+            self.trace.field(
+                self.bcur,
+                end,
+                Field::ExperimentalPayload { codec, flat: false },
+            );
+            let bm = EncodedBitmap::Experimental(codec, &self.body[self.bcur..end]);
+            self.bcur = end;
+            return Ok(ParsedNode::Coded { n_right, bm });
+        }
         parse_internal_node_traced(
             pair,
             len,

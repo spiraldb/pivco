@@ -180,6 +180,16 @@ pub struct ByteBlock<'a> {
 }
 
 impl ByteBlock<'_> {
+    /// Oldest reader that understands this block under the supplied tree.
+    #[must_use]
+    pub fn version(self, tree: &PivcoTree) -> crate::FormatVersion {
+        if self.headers.first() == Some(&crate::unstable::BLOCK_TAG) {
+            crate::FormatVersion::Unstable
+        } else {
+            tree.version()
+        }
+    }
+
     /// A bodyless block is constant when the root or the only visited child is a leaf.
     #[inline]
     pub(crate) fn constant_symbol(self, tree: &PivcoTree) -> Option<u8> {
