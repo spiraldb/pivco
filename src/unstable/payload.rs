@@ -12,6 +12,14 @@ use core::mem::MaybeUninit;
 // Derive the parser, candidate order and both dispatch paths from the same
 // declarations. Each registration owns a wire tag and a codec module.
 macro_rules! codecs {
+    (opt_in { $($extra:tt)* } $(#[$doc:meta] $name:ident = $tag:literal => $module:ident,)+) => {
+        codecs! { $(#[$doc] $name = $tag => $module,)+ $($extra)* }
+
+        impl Codec {
+            /// Candidates tried by an unstable writer, in tie-breaking order.
+            pub const DEFAULT: &'static [Self] = &[$(Self::$name,)+];
+        }
+    };
     ($(#[$doc:meta] $name:ident = $tag:literal => $module:ident,)+) => {
         /// A payload format that can compete with the normal PHA representation.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +30,7 @@ macro_rules! codecs {
         }
 
         impl Codec {
-            /// Candidates tried by [`crate::Compressor`], in tie-breaking order.
+            /// All registered candidates, including opt-in codecs for [`super::compress_with`].
             pub const ALL: &'static [Self] = &[$(Self::$name,)+];
 
             pub(crate) fn parse(id: u8) -> Result<Self> {
@@ -48,10 +56,12 @@ macro_rules! codecs {
 }
 
 codecs! {
+    opt_in {
+        /// Nibble FSE with a per-region distribution. Requires explicit selection.
+        Nibble = 0x42 => nibble,
+    }
     /// Lagged XOR residuals under byte masks.
     Xor = 0x40 => xor,
-    /// Nibble FSE with a per-region distribution.
-    Nibble = 0x42 => nibble,
     // Try small alphabets before models with context tables.
     // Put full byte codebooks last so earlier wins tighten their byte budget.
 }

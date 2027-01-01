@@ -219,6 +219,51 @@ fn fitted_tree_obeys_the_limit() -> Result<()> {
 }
 
 #[test]
+fn nibble_requires_explicit_selection() -> Result<()> {
+    assert!(Codec::ALL.contains(&Codec::Nibble));
+    assert!(!Codec::DEFAULT.contains(&Codec::Nibble));
+    // Skewed four-bit patterns favor the nibble model over byte codes.
+    let mut seed = 97u32;
+    let input: Vec<u8> = (0..BYTE_BLOCK_SIZE / 4)
+        .flat_map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            [u8::from(seed.is_multiple_of(8)); 4]
+        })
+        .collect();
+    let default = Compressor::new()
+        .with_max_version(Unstable)
+        .compress(&input, Strategy::Balanced)?;
+    assert_eq!(default, super::compress_with(&input, Codec::DEFAULT)?);
+    let wire = super::compress_with(&input, &[Codec::Nibble])?;
+    let has_nibble = |bytes: &[u8]| {
+        inspect_bytes_with_max_version(bytes, Unstable)
+            .regions
+            .iter()
+            .any(|r| {
+                matches!(
+                    r.field,
+                    Field::ExperimentalPayload {
+                        codec: Codec::Nibble,
+                        ..
+                    }
+                )
+            })
+    };
+    assert!(!has_nibble(&default));
+    assert!(has_nibble(&wire));
+    assert!(has_nibble(&super::compress_with(&input, Codec::ALL)?));
+    assert_eq!(
+        ByteDecoder::new()
+            .with_max_version(Unstable)
+            .decompress(&wire)?,
+        input
+    );
+    Ok(())
+}
+
+#[test]
 fn every_candidate_can_win_miri() -> Result<()> {
     let mut reader = ByteDecoder::new().with_max_version(Unstable);
     let input: Vec<u8> = (0..if cfg!(miri) { 2048 } else { BYTE_BLOCK_SIZE })

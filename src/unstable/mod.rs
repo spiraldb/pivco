@@ -4,7 +4,8 @@
 //! Experimental payloads selected with [`FormatVersion::Unstable`].
 //!
 //! Use [`crate::Compressor::with_max_version`] for the normal selector or
-//! [`compress_with`] to restrict candidates. All streams use the PVCO container.
+//! [`compress_with`] to choose candidates, including [`Codec::Nibble`].
+//! All streams use the PVCO container.
 //!
 //! ```
 //! use pivco::{ByteDecoder, FormatVersion::Unstable, unstable::{compress_with, Codec}};

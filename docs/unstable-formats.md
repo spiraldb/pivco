@@ -24,9 +24,12 @@ assert_eq!(decoded, input);
 ```
 
 The example tries only XOR against the baseline. An empty codec list selects
-ordinary PHA. To try all candidates, use
+ordinary PHA. To use the default candidates (`Codec::DEFAULT`), use
 `Compressor::new().with_max_version(FormatVersion::Unstable)` with
 `Strategy::Balanced` or `ByteOptions::pha().with_version(FormatVersion::Unstable)`.
+Nibble FSE is opt-in. Use `unstable::compress_with(&input, &[Codec::Nibble])`
+to try it alone against PHA, or pass `Codec::ALL` to try every registered codec.
+An Unstable reader accepts either selection without extra configuration.
 All paths produce standard `PVCO` containers.
 
 Use the same maximum on the read path.
