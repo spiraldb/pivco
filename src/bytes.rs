@@ -746,6 +746,7 @@ fn missing_symbol_error(tree: &PivcoTree, symbols: &[u8]) -> Error {
 /// Reusable single-threaded bottom-up block decoder for 256-symbol byte streams (analogous to
 /// `pivco_decoder_t` in `pivco-huffman`).
 pub struct ByteDecoder {
+    max_version: FormatVersion,
     ws: DecodeWorkspace,
     /// Tree re-parsed in place by [`Self::decompress_into`].
     tree: PivcoTree,
@@ -758,11 +759,19 @@ impl Default for ByteDecoder {
 }
 
 impl ByteDecoder {
+    /// Set the newest accepted wire format. The default is the latest numbered version.
+    #[must_use]
+    pub fn with_max_version(mut self, max_version: FormatVersion) -> Self {
+        self.max_version = max_version;
+        self
+    }
+
     /// Creates a new [`ByteDecoder`] with lazily grown scratch buffers.
     #[must_use]
     pub fn new() -> Self {
         Self {
             ws: DecodeWorkspace::empty(),
+            max_version: FormatVersion::LATEST,
             tree: PivcoTree::single_symbol(0),
         }
     }
@@ -772,6 +781,7 @@ impl ByteDecoder {
     pub fn for_tree(tree: &PivcoTree, max_block_len: usize) -> Self {
         Self {
             ws: DecodeWorkspace::for_tree(tree, max_block_len),
+            max_version: FormatVersion::LATEST,
             tree: PivcoTree::single_symbol(0),
         }
     }
@@ -782,11 +792,34 @@ impl ByteDecoder {
     /// further allocations, including the first call. This checks the framing,
     /// leaving the trees and block payloads to be validated during decode.
     pub fn for_container(encoded: &[u8]) -> Result<Self> {
-        let view = ContainerView::parse(encoded, &mut ())?;
+        Self::for_container_with_max_version(encoded, FormatVersion::LATEST)
+    }
+
+    /// Reserve scratch for a container after checking its format limit.
+    pub fn for_container_with_max_version(
+        encoded: &[u8],
+        max_version: FormatVersion,
+    ) -> Result<Self> {
+        let view = ContainerView::parse_with_max_version(encoded, &mut (), max_version)?;
         Ok(Self {
             ws: DecodeWorkspace::with_bytes(view.workspace_bytes()),
+            max_version,
             tree: PivcoTree::single_symbol(0),
         })
+    }
+
+    /// Check the container framing and return the output size for [`Self::decompress_into`].
+    /// This applies the same version limit as decoding, without allocating any buffers.
+    pub fn decompressed_len(&self, encoded: &[u8]) -> Result<usize> {
+        Ok(ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?.len)
+    }
+
+    /// Decode into a fresh buffer. Check the version before allocating output.
+    pub fn decompress(&mut self, encoded: &[u8]) -> Result<Vec<u8>> {
+        let view = ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?;
+        let mut out = vec![0; view.len];
+        self.decompress_view(level(), &view, &mut out)?;
+        Ok(out)
     }
 
     /// Decompresses a [`compress_bytes`] container straight into `out`, returning the number of
@@ -797,7 +830,7 @@ impl ByteDecoder {
     /// be at least [`decompressed_len`] bytes long.
     pub fn decompress_into(&mut self, encoded: &[u8], out: &mut [u8]) -> Result<usize> {
         let lvl = level();
-        let view = ContainerView::parse(encoded, &mut ())?;
+        let view = ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?;
         self.decompress_view(lvl, &view, out)
     }
 
@@ -1380,8 +1413,13 @@ impl EncodedBytes {
     /// Copies the buffers from a standalone container into owned storage.
     /// Use [`BytesView::parse`] when the container can be borrowed.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_with_max_version(bytes, FormatVersion::LATEST)
+    }
+
+    /// Copy a container after enforcing a runtime version limit.
+    pub fn from_bytes_with_max_version(bytes: &[u8], max_version: FormatVersion) -> Result<Self> {
         let mut trees = Vec::new();
-        let view = BytesView::parse(bytes, &mut trees)?;
+        let view = BytesView::parse_with_max_version(bytes, &mut trees, max_version)?;
         Ok(Self {
             parts: ByteParts {
                 len: view.len,
@@ -1488,7 +1526,16 @@ impl<'a> BytesView<'a> {
     /// Parses a [`compress_bytes`] container into a view that borrows its block offsets and
     /// two streams, parsing its trees into `trees` (cleared first).
     pub fn parse(container: &'a [u8], trees: &'a mut Vec<PivcoTree>) -> Result<Self> {
-        let view = ContainerView::parse(container, &mut ())?;
+        Self::parse_with_max_version(container, trees, FormatVersion::LATEST)
+    }
+
+    /// Borrow a container after enforcing a runtime version limit.
+    pub fn parse_with_max_version(
+        container: &'a [u8],
+        trees: &'a mut Vec<PivcoTree>,
+        max_version: FormatVersion,
+    ) -> Result<Self> {
+        let view = ContainerView::parse_with_max_version(container, &mut (), max_version)?;
         trees.clear();
         trees.reserve(view.num_trees);
         for tree in view.trees() {
@@ -2544,7 +2591,16 @@ fn read_u16(bytes: &[u8], pos: &mut usize) -> Result<u16> {
 impl<'a> ContainerView<'a> {
     /// Validate the framing and tree lengths. Callers parse the trees they need.
     pub(crate) fn parse(bytes: &'a [u8], trace: &mut impl Trace) -> Result<Self> {
+        Self::parse_with_max_version(bytes, trace, FormatVersion::LATEST)
+    }
+
+    pub(crate) fn parse_with_max_version(
+        bytes: &'a [u8],
+        trace: &mut impl Trace,
+        max_version: FormatVersion,
+    ) -> Result<Self> {
         let header = ContainerHeader::parse_traced(bytes, trace)?;
+        max_version.ensure_supports(header.version)?;
         let len = usize::try_from(header.len)
             .map_err(|_| pivco_err!("Pivco byte length {} exceeds usize", header.len))?;
         let tree_len = usize::from(header.tree_len);
@@ -2834,7 +2890,8 @@ fn decode_block_at(
     ws.decode_block_symbols_into(lvl, tree, block_len, wire, &mut out[start..])
 }
 
-/// Returns the decompressed length of a [`compress_bytes`] container.
+/// Returns the decompressed length of a [`compress_bytes`] container using the latest numbered
+/// format as the limit. For a different limit use [`ByteDecoder::decompressed_len`].
 ///
 /// The container's header, tree section and block offsets are validated first (without allocating),
 /// so the returned length is at most [`BYTE_BLOCK_SIZE`] bytes per 8 bytes of `encoded`, and it
@@ -2865,11 +2922,7 @@ fn payload_capacity(len: usize) -> usize {
 
 /// Decompresses a self-contained PIVCO-Huffman binary buffer produced by [`compress_bytes`].
 pub fn decompress_bytes(encoded: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = ByteDecoder::new();
-    let view = ContainerView::parse(encoded, &mut ())?;
-    let mut out = vec![0u8; view.len];
-    decoder.decompress_view(level(), &view, &mut out)?;
-    Ok(out)
+    ByteDecoder::new().decompress(encoded)
 }
 
 /// Decompresses a [`compress_bytes`] buffer into `out` without copying the payload, returning

@@ -274,7 +274,7 @@ impl BitmapMarker {
 /// | Offset | Size | Field |
 /// | --- | --- | --- |
 /// | `0` | `4` | Magic `PVCO` (`50 56 43 4f`) |
-/// | `4` | `1` | [`FormatVersion`] the stream needs (`1`) |
+/// | `4` | `1` | [`FormatVersion`] the stream needs (`1` or `0xff` for Unstable) |
 /// | `5` | `3` | Reserved (all zero) |
 /// | `8` | `8` | `len`: `u64`, decoded byte length |
 /// | `16` | `4` | `features`: `u32`, feature bits `0..=31` |
@@ -308,7 +308,7 @@ impl BitmapMarker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContainerHeader {
     /// Oldest format version that can read the container. Readers reject versions newer than
-    /// [`FormatVersion::LATEST`], features newer than this version and trees that use a newer
+    /// their configured maximum, features newer than this version and trees that use a newer
     /// opcode.
     pub version: FormatVersion,
     /// Features the container uses. Only the low 32 bits fit in the header.
@@ -326,6 +326,9 @@ impl ContainerHeader {
     pub const BYTES: usize = 24;
 
     /// Parses the header at the start of `bytes`.
+    ///
+    /// This recognizes every assigned version, including [`FormatVersion::Unstable`].
+    /// The container reader enforces its configured maximum before decoding.
     ///
     /// # Errors
     ///

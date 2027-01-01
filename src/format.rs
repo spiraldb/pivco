@@ -22,9 +22,13 @@ use crate::Error;
 use crate::Result;
 use crate::TreeOpcode;
 
-/// A version of the PIVCO wire format.
+/// A runtime limit for Pivco writers, readers and inspection.
 ///
-/// Each version adds values to the one before it and never changes an existing value, so a
+/// [`Self::LATEST`] defaults to the newest numbered version. Explicitly
+/// select [`Self::Unstable`] to allow experimental payloads in addition.
+/// Header byte 4 records the minimum required format, independent of the limit.
+///
+/// Each numbered version adds values to the one before it and never changes an existing value, so a
 /// reader of version `N` decodes every stream of versions `1..=N`. Each assigned tree opcode
 /// ([`TreeOpcode::since`](crate::TreeOpcode::since)), bitmap marker
 /// ([`BitmapMarker::since`](crate::BitmapMarker::since)) and feature bit
@@ -38,7 +42,8 @@ use crate::TreeOpcode;
 ///   [`BytesView::version`](crate::BytesView::version) with the version they promise their
 ///   readers. Versions are ordered, oldest first.
 ///
-/// The crate's major version is intended to track [`Self::LATEST`].
+/// A number alone does not promise compatibility. Unstable experiments have
+/// a reserved sentinel ordered above all numbered versions.
 ///
 /// # Examples
 ///
@@ -63,6 +68,9 @@ use crate::TreeOpcode;
 pub enum FormatVersion {
     /// Version `1`: every tree opcode, bitmap marker and feature bit in `FORMAT.md`.
     V1 = 1,
+    /// Opt in to all numbered versions and temporary wire experiments.
+    /// The sentinel is never a numbered release. Keep the source data.
+    Unstable = 0xff,
 }
 
 /// Version 1's opcodes: leaves, internal nodes, and flat subtrees of depths 2-8 horizontally
@@ -102,21 +110,22 @@ impl FormatVersion {
     /// The oldest version, which every reader decodes.
     pub const OLDEST: Self = Self::V1;
 
-    /// The newest version this crate reads and writes.
+    /// The newest numbered format this crate implements, including drafts.
     pub const LATEST: Self = Self::V1;
 
-    /// Every version this crate reads, oldest first.
+    /// Numbered versions, oldest first. Excludes the Unstable sentinel.
     pub const ALL: &'static [Self] = &[Self::V1];
 
     /// Parses a version number, such as byte `4` of a byte container.
     ///
     /// # Errors
     ///
-    /// Returns an error for `0` and for versions newer than [`Self::LATEST`].
+    /// Rejects unassigned bytes. The Unstable sentinel is recognized even when a reader limits itself to numbered formats.
     #[inline]
     pub fn from_byte(byte: u8) -> Result<Self> {
         match byte {
             1 => Ok(Self::V1),
+            0xff => Ok(Self::Unstable),
             _ => Err(Error::UnsupportedVersion { version: byte }),
         }
     }
@@ -131,12 +140,13 @@ impl FormatVersion {
     /// The tree opcodes this version adds to the versions before it.
     ///
     /// These lists define the versions, and [`TreeOpcode::since`] reads them. Once a version is
-    /// released its list never changes: a new opcode, or a new depth of a flat opcode, goes in the
+    /// frozen its list never changes: a new opcode, or a new depth of a flat opcode, goes in the
     /// list of a new version. A test fails if a parser accepts a value that no version lists.
     #[must_use]
     pub const fn tree_opcodes(self) -> &'static [TreeOpcode] {
         match self {
             Self::V1 => &V1_OPCODES,
+            Self::Unstable => &[],
         }
     }
 
@@ -146,6 +156,7 @@ impl FormatVersion {
     pub const fn bitmap_markers(self) -> &'static [BitmapMarker] {
         match self {
             Self::V1 => &V1_MARKERS,
+            Self::Unstable => &[],
         }
     }
 
@@ -190,7 +201,10 @@ impl Default for FormatVersion {
 
 impl fmt::Display for FormatVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_byte())
+        match self {
+            Self::Unstable => f.write_str("Unstable"),
+            Self::V1 => write!(f, "{}", self.to_byte()),
+        }
     }
 }
 
