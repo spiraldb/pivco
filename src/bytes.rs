@@ -808,6 +808,12 @@ impl ByteDecoder {
         })
     }
 
+    /// Check the container framing and return the output size for [`Self::decompress_into`].
+    /// This applies the same version limit as decoding, without allocating any buffers.
+    pub fn decompressed_len(&self, encoded: &[u8]) -> Result<usize> {
+        Ok(ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?.len)
+    }
+
     /// Decode into a fresh buffer. Check the version before allocating output.
     pub fn decompress(&mut self, encoded: &[u8]) -> Result<Vec<u8>> {
         let view = ContainerView::parse_with_max_version(encoded, &mut (), self.max_version)?;
@@ -2884,7 +2890,8 @@ fn decode_block_at(
     ws.decode_block_symbols_into(lvl, tree, block_len, wire, &mut out[start..])
 }
 
-/// Returns the decompressed length of a [`compress_bytes`] container.
+/// Returns the decompressed length of a [`compress_bytes`] container using the latest numbered
+/// format as the limit. For a different limit use [`ByteDecoder::decompressed_len`].
 ///
 /// The container's header, tree section and block offsets are validated first (without allocating),
 /// so the returned length is at most [`BYTE_BLOCK_SIZE`] bytes per 8 bytes of `encoded`, and it
