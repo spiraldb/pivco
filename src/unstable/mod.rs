@@ -31,6 +31,9 @@ use alloc::vec::Vec;
 /// Only blocks with experimental payloads carry this header prefix.
 pub(crate) const BLOCK_TAG: u8 = 0x7e;
 
+/// Reserved bitmap tags, including values not yet assigned to a codec.
+pub(crate) const BITMAP_TAGS: core::ops::RangeInclusive<u8> = 0x40..=0x4f;
+
 /// Compete selected experimental payloads against PHA.
 /// An empty slice limits the writer to ordinary PHA.
 pub fn compress_with(input: &[u8], codecs: &[Codec]) -> Result<Vec<u8>> {

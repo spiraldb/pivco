@@ -389,28 +389,18 @@ impl ByteEncoder {
             if !raw {
                 if let Some(trial) = &mut selector {
                     trial.used = false;
-                    self.encode_block_inner(
-                        lvl,
-                        tree,
-                        chunk,
-                        opts.pha_enabled,
-                        trusted_symbols,
-                        bodies,
-                        Some(trial),
-                    )?;
-                    if trial.used {
-                        self.headers.insert(header_start, BLOCK_TAG);
-                    }
-                } else {
-                    self.encode_block_inner(
-                        lvl,
-                        tree,
-                        chunk,
-                        opts.pha_enabled,
-                        trusted_symbols,
-                        bodies,
-                        None,
-                    )?;
+                }
+                self.encode_block_inner(
+                    lvl,
+                    tree,
+                    chunk,
+                    opts.pha_enabled,
+                    trusted_symbols,
+                    bodies,
+                    selector.as_mut(),
+                )?;
+                if selector.as_ref().is_some_and(|trial| trial.used) {
+                    self.headers.insert(header_start, BLOCK_TAG);
                 }
                 let encoded = (self.headers.len() - header_start) + (bodies.len() - body_start);
                 raw = encoded >= raw_len;
@@ -638,9 +628,9 @@ impl ByteEncoder {
             "Pivco byte block length {n} must be in 1..={BYTE_BLOCK_SIZE}"
         );
 
-        // Specialized writers bypass per-region selection. Use the general
-        // partitioner for all shapes when experimental candidates are enabled.
-        if selector.is_none() {
+        // A single leaf has no payload to optimize. Other specialized
+        // writers bypass per-region selection.
+        if selector.is_none() || matches!(tree.nodes[0], PivcoNode::SingleLeaf { .. }) {
             // Fast-path root `Flat(8)` (`256` symbols, `1` byte per code, 4-byte zero-padded),
             // `SingleLeaf` (`0` payload bytes), and trusted 2-leaf internal roots:
             // - Identity order (`sym_to_rank[i] == i`): payload is `symbols` verbatim + 0..3 zero pad bytes.
@@ -1000,6 +990,8 @@ impl ByteDecoder {
 
 /// Decodes a single byte at `pos` inside an encoded wavelet-tree block via `O(depth)` top-down
 /// traversal without decoding the full block or allocating on the heap.
+/// For experimental blocks, use [`BytesView::get`] on a view opened with the
+/// appropriate version limit.
 pub fn decode_symbol_at(
     tree: &PivcoTree,
     block: ByteBlock<'_>,
@@ -1015,6 +1007,7 @@ pub fn decode_symbol_at(
         pos < block_len,
         "Position {pos} outside block of {block_len} bytes"
     );
+    FormatVersion::LATEST.ensure_supports(block.version(tree))?;
     let mut bm_scratch = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
     decode_symbol_at_block(lvl, tree, block, block_len, pos, &mut bm_scratch)
 }
@@ -1687,12 +1680,11 @@ impl<'a> BytesView<'a> {
         self.offsets
     }
 
-    /// The oldest format version that can read this stream: the newest version among the
-    /// opcodes of its trees and the features it uses.
+    /// The oldest format version that can read this view's trees, features and blocks.
     ///
-    /// [`Self::try_new`] accepts every version this crate reads. A host that stores the
-    /// independent buffers records no version of its own, so it compares this with the version
-    /// it promises its readers:
+    /// [`Self::try_new`] accepts numbered formats through [`FormatVersion::LATEST`].
+    /// Use [`Self::try_new_with_max_version`] for experimental blocks. A host storing
+    /// independent buffers can check the required version before sharing them.
     ///
     /// ```
     /// use pivco::{ByteOptions, EncodedBytes, FormatVersion};
@@ -1896,15 +1888,18 @@ impl<'a> BytesView<'a> {
         if start == end {
             return Ok(());
         }
+        let first_block = start / BYTE_BLOCK_SIZE;
+        let last_block = (end - 1) / BYTE_BLOCK_SIZE;
         if decoder.max_version != FormatVersion::Unstable {
-            decoder.max_version.ensure_supports(self.version())?;
+            // Check every requested block before writing any output. A short
+            // read must not walk the directory of the entire column.
+            let range = self.slice_blocks(first_block..last_block + 1)?;
+            decoder.max_version.ensure_supports(range.version())?;
         }
         let lvl = level();
         if start == 0 && end == self.len {
             return self.decode_into_ws(lvl, &mut decoder.ws, &mut out[..end]);
         }
-        let first_block = start / BYTE_BLOCK_SIZE;
-        let last_block = (end - 1) / BYTE_BLOCK_SIZE;
         let mut w = 0usize;
         for block_idx in first_block..=last_block {
             let block_start = block_idx * BYTE_BLOCK_SIZE;
@@ -1958,7 +1953,7 @@ impl<'a> BytesView<'a> {
         decode_symbol_at_block(
             lvl,
             self.block_tree(block_idx),
-            self.block(block_idx),
+            block,
             self.block_len(block_idx),
             pos_in_block,
             &mut [MaybeUninit::uninit(); MAX_BM_BYTES],
@@ -2037,8 +2032,9 @@ impl<'a> BytesView<'a> {
         for block_idx in 0..self.num_blocks() {
             let block_len = self.block_len(block_idx);
             let block = self.block(block_idx);
-            if self.block_is_raw(block_idx) || block.headers.first() == Some(&BLOCK_TAG) {
-                let wire = if self.block_is_raw(block_idx) {
+            let raw = self.block_is_raw(block_idx);
+            if raw || block.headers.first() == Some(&BLOCK_TAG) {
+                let wire = if raw {
                     &block.body[..block_len]
                 } else {
                     ws.decode_block_symbols(lvl, self.block_tree(block_idx), block_len, block)?
@@ -2069,7 +2065,7 @@ impl<'a> BytesView<'a> {
                         block_len,
                         pred,
                         negate,
-                        self.block(block_idx),
+                        block,
                         &mut bits,
                     )?;
                 }
