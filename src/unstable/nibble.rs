@@ -26,7 +26,7 @@ fn max_payload(header: usize, n: usize) -> usize {
     header + TRAILER + n * 14 / 8
 }
 
-fn model(src: &[u8]) -> ([u32; 16], u16) {
+fn model(src: &[u8]) -> ([u32; 16], [u32; 16], u16) {
     // A full flat stream can contribute 65,536 copies of a nibble.
     let mut hist = [[0u32; 16]; 2];
     for &b in src {
@@ -34,12 +34,14 @@ fn model(src: &[u8]) -> ([u32; 16], u16) {
         hist[1][usize::from(b >> 4)] += 1;
     }
     let n = 2 * src.len() as u32;
+    let mut counts = [0; 16];
     let mut freq = [0; 16];
     let mut mask = 0;
     let mut total = 0;
     let mut rem = [0i32; 16];
     for i in 0..16 {
         let count = hist[0][i] + hist[1][i];
+        counts[i] = count;
         if count != 0 {
             mask |= 1 << i;
             let scaled = count * 128;
@@ -71,7 +73,7 @@ fn model(src: &[u8]) -> ([u32; 16], u16) {
             total -= 1;
         }
     }
-    (freq, mask)
+    (freq, counts, mask)
 }
 
 /// Append one region including its model, rolling back if the budget runs out.
@@ -79,10 +81,22 @@ pub(super) fn encode(src: &[u8], limit: usize, out: &mut Vec<u8>) -> bool {
     if !LENGTHS.contains(&src.len()) || limit < 10 {
         return false;
     }
-    let (freq, mut mask) = model(src);
+    let (freq, counts, mut mask) = model(src);
     let header = 1 + mask.count_ones() as usize;
     let limit = limit.min(max_payload(header, src.len()));
     if header + TRAILER > limit {
+        return false;
+    }
+    // For frequency f, x >> bits must be in f..2*f. Even starting at
+    // x = 128, reaching at most 2*f - 1 requires the shift below.
+    // The trailer absorbs up to seven leftover bits, so round down.
+    let mut min_bits = 0;
+    for i in 0..16 {
+        if freq[i] != 0 {
+            min_bits += counts[i] * (7 - (2 * freq[i] - 1).ilog2());
+        }
+    }
+    if header + TRAILER + min_bits as usize / 8 > limit {
         return false;
     }
     let start = out.len();
@@ -297,6 +311,18 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn uniform_model_checks_the_exact_budget_before_allocating() {
+        // Each nibble has frequency eight, so every transition emits four bits.
+        let src = [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe].repeat(64);
+        let exact = 17 + src.len() + TRAILER;
+        let mut out = Vec::new();
+        assert!(!encode(&src, exact - 1, &mut out));
+        assert_eq!(out.capacity(), 0);
+        assert!(encode(&src, exact, &mut out));
+        assert_eq!(out.len(), exact);
     }
 
     #[test]
