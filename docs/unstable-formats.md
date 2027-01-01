@@ -63,8 +63,19 @@ An experimental bitmap record contains a codec tag, a `u16` right count
 unless both children are leaves, and a `u16` payload length. The body
 holds exactly that many payload bytes.
 
-Dynamic byte Huffman (`0x43`) stores canonical code lengths and symbols,
-three `u16` stream sizes and four interleaved byte streams.
+Dynamic byte Huffman (`0x43`) stores a canonical codebook with lengths up
+to 11 bits. Header tags 1 through 11 give the maximum depth for a list
+of symbols grouped by code length. Tag 12 uses a presence bitmap and
+packed lengths for present symbols. Tag 13 packs all 256 lengths.
+
+The decoder reads a single MSB-first stream for regions of
+16 to 255 bytes. For 256 to 32,768 bytes, it reads three little-endian
+`u16` byte lengths followed by four streams. The last stream takes the
+remaining payload. Each stream covers every fourth byte of the region
+and ends with zero padding to a byte boundary.
+
+The writer tries Huffman only on regions of at least 2,048 bytes to
+amortize the cost of building and storing a codebook.
 
 The [codec registry](../src/unstable/payload.rs) defines the accepted tags
 and selection order. Each tag has a single interpretation across node types.

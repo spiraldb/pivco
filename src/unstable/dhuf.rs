@@ -23,6 +23,8 @@ use core::mem::MaybeUninit;
 const MAX: usize = 11;
 const MASK: u8 = 12;
 const DENSE: u8 = 13;
+// The writer's trial threshold is independent of the decoder's wire limits.
+const MIN_TRIAL_BYTES: usize = 2_048;
 const FOUR_STREAMS: usize = 256;
 const REGION_BYTES: core::ops::RangeInclusive<usize> = 16..=32_768;
 
@@ -65,7 +67,7 @@ fn header(lens: &[u8; 256], counts: &[usize; MAX + 1], max: usize, out: &mut Vec
 }
 
 pub(super) fn encode(src: &[u8], limit: usize, out: &mut Vec<u8>) -> bool {
-    src.len() >= 2048 && encode_bytes(src, limit.min(src.len() - src.len() / 4 - 3), out)
+    src.len() >= MIN_TRIAL_BYTES && encode_bytes(src, limit.min(src.len() - src.len() / 4 - 3), out)
 }
 
 fn encode_bytes(src: &[u8], limit: usize, out: &mut Vec<u8>) -> bool {
@@ -417,6 +419,28 @@ mod tests {
         assert!(encode_bytes(&[1, 2, 0].repeat(7), 128, &mut wire));
         *wire.last_mut().expect("stream") |= 1;
         assert!(decode(&wire, 168, &mut dst).is_err());
+    }
+
+    #[test]
+    fn trial_threshold_does_not_restrict_decoding() -> Result<()> {
+        let src = [0, 1].repeat(MIN_TRIAL_BYTES / 2);
+        let mut out = vec![0x31];
+        assert!(!encode(&src[1..], usize::MAX, &mut out));
+        assert_eq!(out, [0x31]);
+        assert!(encode(&src, usize::MAX, &mut out));
+
+        // Six bits per byte meet the 25% target before header costs only.
+        let uniform: Vec<u8> = (0..MIN_TRIAL_BYTES).map(|i| (i % 64) as u8).collect();
+        let mut trial = vec![0x31];
+        assert!(!encode(&uniform, usize::MAX, &mut trial));
+        assert_eq!(trial, [0x31]);
+
+        // One-bit codes for symbols 2 and 9. A small region has no stream directory.
+        let wire = [1, 2, 9, 0b1010_0001, 0b0100_0010];
+        let mut dst = [MaybeUninit::uninit(); 16];
+        let decoded = crate::unstable::Codec::Huffman.decode(&wire, 128, &mut dst)?;
+        assert_eq!(decoded, [9, 2, 9, 2, 2, 2, 2, 9, 2, 9, 2, 2, 2, 2, 9, 2]);
+        Ok(())
     }
 
     #[test]
