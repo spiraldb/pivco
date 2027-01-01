@@ -24,9 +24,12 @@ assert_eq!(decoded, input);
 ```
 
 The example tries only XOR against the baseline. An empty codec list selects
-ordinary PHA. To try all candidates, use
+ordinary PHA. To use the default candidates (`Codec::DEFAULT`), use
 `Compressor::new().with_max_version(FormatVersion::Unstable)` with
 `Strategy::Balanced` or `ByteOptions::pha().with_version(FormatVersion::Unstable)`.
+Nibble FSE is opt-in. Use `unstable::compress_with(&input, &[Codec::Nibble])`
+to try it alone against PHA, or pass `Codec::ALL` to try every registered codec.
+An Unstable reader accepts either selection without extra configuration.
 All paths produce standard `PVCO` containers.
 
 Use the same maximum on the read path.
@@ -70,3 +73,14 @@ and selection order. Each tag has a single interpretation across node types.
 
 The bit lag, optional group bitmap, literal masks and residuals reconstruct
 the original packed bits.
+
+## Nibble FSE (`0x42`)
+
+A little-endian `u16` mask marks the present nibbles. Each set bit in
+ascending order contributes a one-byte frequency, except the last whose
+frequency brings the total to 128. All present frequencies must be positive.
+
+Each packed byte contributes its low nibble first, then its high nibble.
+Eight interleaved lanes decode four bytes per round. The reverse bitstream
+ends with eight 7-bit states and a stop bit. The last round advances only
+the lanes needed to finish the region.

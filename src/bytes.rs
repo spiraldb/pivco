@@ -437,7 +437,7 @@ impl ByteEncoder {
         opts: ByteOptions,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.write_container(level(), input, opts, Codec::ALL, out)
+        self.write_container(level(), input, opts, Codec::DEFAULT, out)
     }
 
     pub(crate) fn fit_single(&mut self, input: &[u8], opts: ByteOptions) -> Result<PivcoTree> {
@@ -492,7 +492,7 @@ impl ByteEncoder {
             input,
             plan,
             opts,
-            Codec::ALL,
+            Codec::DEFAULT,
             tree.has_all_256,
             |_| false,
             out,
@@ -1244,7 +1244,7 @@ impl EncodedBytes {
                 input,
                 plan.as_ref(),
                 opts,
-                Codec::ALL,
+                Codec::DEFAULT,
                 trusted_symbols,
                 |b| plan.block_force_raw(b),
                 &mut bodies,
