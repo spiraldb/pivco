@@ -259,10 +259,12 @@ pub(super) fn read_hdr_u16(hdr: &[u8], hcur: &mut usize) -> Result<u16> {
     Ok(val)
 }
 
-/// A reusable, contiguous allocation for decoding blocks and evaluating predicates.
+/// Reusable storage for decoding blocks and evaluating predicates. Numbered
+/// formats share one allocation. Experimental flat codes can grow a second buffer.
 /// Share the immutable view between workers, with one workspace per concurrent decode.
 pub struct DecodeWorkspace {
     pub(super) scratch: Vec<u8>,
+    flat: crate::unstable::FlatScratch,
 }
 
 // Stagger the two work areas to reduce cache conflicts.
@@ -289,7 +291,7 @@ pub(crate) const fn scratch_capacity(block_len: usize) -> usize {
 }
 
 impl Default for DecodeWorkspace {
-    /// Allocate once for any tree at the standard 32 KiB block size.
+    /// Preallocate symbol buffers for any tree at the standard 32 KiB block size.
     fn default() -> Self {
         Self::with_bytes(scratch_capacity(crate::BYTE_BLOCK_SIZE))
     }
@@ -301,6 +303,7 @@ impl DecodeWorkspace {
     pub const fn empty() -> Self {
         Self {
             scratch: Vec::new(),
+            flat: crate::unstable::FlatScratch::new(),
         }
     }
 
@@ -319,22 +322,28 @@ impl DecodeWorkspace {
     pub(crate) fn with_bytes(bytes: usize) -> Self {
         Self {
             scratch: vec![0; bytes],
+            flat: crate::unstable::FlatScratch::new(),
         }
     }
 
     /// Heap bytes retained by the workspace, including any spare capacity.
     #[must_use]
     pub fn allocated_bytes(&self) -> usize {
-        self.scratch.capacity()
+        self.scratch.capacity() + self.flat.allocated_bytes()
     }
 
     /// The standalone decoder keeps its segment index before the aligned symbols.
     #[inline]
     pub(crate) fn buffer(&mut self, bytes: usize) -> &mut [u8] {
+        self.buffers(bytes).0
+    }
+
+    #[inline]
+    fn buffers(&mut self, bytes: usize) -> (&mut [u8], &mut crate::unstable::FlatScratch) {
         if self.scratch.len() < bytes {
             self.scratch.resize(bytes, 0);
         }
-        &mut self.scratch[..bytes]
+        (&mut self.scratch[..bytes], &mut self.flat)
     }
 
     #[inline]
@@ -346,13 +355,21 @@ impl DecodeWorkspace {
     /// symbol slices. Stagger the cache-line aligned starts within the same
     /// allocation used for direct merges.
     #[inline]
-    fn pair(&mut self, n: usize) -> (&mut [u8], &mut [u8]) {
-        let (root, other) = self
-            .buffer(scratch_capacity(n))
-            .split_at_mut(root_capacity(n));
+    fn symbols(
+        &mut self,
+        n: usize,
+        pair: bool,
+    ) -> (&mut [u8], &mut [u8], &mut crate::unstable::FlatScratch) {
+        if !pair {
+            let (buf, flat) = self.buffers(root_capacity(n));
+            return (aligned_symbols(buf, ROOT_SYM_OFFSET), &mut [], flat);
+        }
+        let (buf, flat) = self.buffers(scratch_capacity(n));
+        let (root, other) = buf.split_at_mut(root_capacity(n));
         (
             aligned_symbols(root, ROOT_SYM_OFFSET),
             aligned_symbols(other, SCRATCH_SYM_OFFSET - ROOT_SYM_OFFSET - MERGE_OVERREAD),
+            flat,
         )
     }
 }

@@ -268,3 +268,103 @@ fn every_candidate_can_win_miri() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn flat_root_and_bad_records_miri() -> Result<()> {
+    assert!(crate::BitmapMarker::from_byte(super::FLAT).is_err());
+    let input: Vec<u8> = (0..2048).map(|i| (i % 4) as u8).collect();
+    let codec = Codec::Xor;
+    let mut wire = super::compress_with(&input, &[codec])?;
+    assert!(wire.len() < super::compress_with(&input, &[])?.len());
+    let mut reader = ByteDecoder::new().with_max_version(Unstable);
+    assert_eq!(reader.decompress(&wire)?, input);
+    let layout = inspect_bytes_with_max_version(&wire, Unstable);
+    assert_eq!(layout.error, None);
+    assert!(
+        layout
+            .regions
+            .iter()
+            .any(|r| r.field == Field::ExperimentalPayload { codec, flat: true })
+    );
+    let header = layout.blocks[0].headers.0 + 1;
+    assert_eq!(wire[header..header + 3], [super::FLAT, 0, codec as u8]);
+    for i in 0..5 {
+        let old = wire[header + i];
+        wire[header + i] = 255;
+        assert!(reader.decompress(&wire).is_err());
+        wire[header + i] = old;
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_codes_across_tree_shapes() -> Result<()> {
+    let mut reader = ByteDecoder::new().with_max_version(Unstable);
+    // A mix of internal and flat nodes from ClickBench PageCharset.
+    let mixed = b"windows-1251;charset".repeat(12000);
+    assert_eq!(
+        reader.decompress(&super::compress_with(&mixed, Codec::ALL)?)?,
+        mixed
+    );
+    for depth in 2..=8 {
+        let input: Vec<u8> = (0..BYTE_BLOCK_SIZE + 539)
+            .map(|i| (i % (1 << depth)) as u8)
+            .collect();
+        for codecs in [Codec::ALL, &[], &[Codec::Xor][..]] {
+            assert_eq!(
+                reader.decompress(&super::compress_with(&input, codecs)?)?,
+                input
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn adjacent_raw_and_compressed_flat_codes_miri() -> Result<()> {
+    // A raw horizontal node has no header. Its decoder must leave the
+    // following vertical node's optional record for that node to consume.
+    let tree = crate::PivcoTree::from_bytes(&[1, 2, 0, 1, 2, 3, 0x12, 4, 5, 6, 7])?;
+    let mut seed = 97u32;
+    let input: Vec<u8> = (0..1025)
+        .flat_map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            [(seed & 3) as u8, 4 + (i % 4) as u8]
+        })
+        .collect();
+    let opts = ByteOptions::pha().with_version(Unstable);
+    let owned = EncodedBytes::encode_with_tree(&input, tree, opts)?;
+    let wire = owned.to_bytes()?;
+    let layout = inspect_bytes_with_max_version(&wire, Unstable);
+    assert_eq!(layout.error, None);
+    let flats: Vec<_> = layout
+        .regions
+        .iter()
+        .filter_map(|region| match region.field {
+            Field::ExperimentalFlat(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(flats, [2]);
+    assert!(layout.regions.iter().any(|r| r.field == Field::FlatCodes));
+    let mut workspace = crate::DecodeWorkspace::default();
+    let mut out = vec![0; input.len()];
+    let before = workspace.allocated_bytes();
+    owned
+        .as_view()
+        .decode_into_with_workspace(&mut workspace, &mut out)?;
+    let warmed = workspace.allocated_bytes();
+    assert!(warmed > before);
+    assert_eq!(out, input);
+    out.fill(0);
+    owned
+        .as_view()
+        .decode_into_with_workspace(&mut workspace, &mut out)?;
+    assert_eq!(workspace.allocated_bytes(), warmed);
+    assert_eq!(out, input);
+    assert_eq!(owned.get(input.len() - 1)?, input[input.len() - 1]);
+    assert!(ByteDecoder::new().decompress(&wire).is_err());
+    Ok(())
+}

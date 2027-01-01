@@ -150,7 +150,11 @@ fn encode_node(
             base_rank,
             vertical,
         } => {
+            let start = body.len();
             pack_flat_codes(lvl, *vertical, *depth, ranks, *base_rank, body);
+            if let Some(selector) = selector {
+                selector.flat(node_idx, headers, body, start);
+            }
             Ok(())
         }
         PivcoNode::Internal {

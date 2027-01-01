@@ -158,6 +158,8 @@ pub enum Field {
     },
     /// One-byte prefix in the block headers enabling experimental records.
     ExperimentalBlock,
+    /// Flat record marker and the following preorder node index.
+    ExperimentalFlat(u8),
     /// Codec byte in an experimental node header.
     ExperimentalCodec(crate::unstable::Codec),
     /// Encoded body length in bytes, stored as a little-endian u16.
@@ -202,7 +204,8 @@ impl Field {
     fn is_node_field(self) -> bool {
         matches!(
             self,
-            Self::ExperimentalCodec(_)
+            Self::ExperimentalFlat(_)
+                | Self::ExperimentalCodec(_)
                 | Self::ExperimentalLen(_)
                 | Self::ExperimentalPayload { .. }
                 | Self::BitmapMarker(_)

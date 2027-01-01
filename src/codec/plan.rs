@@ -73,13 +73,17 @@ impl DecodeWorkspace {
             (1..=BYTE_BLOCK_SIZE).contains(&block_len),
             "Invalid Pivco block length {block_len}"
         );
-        let (root_buf, scratch) = if tree.has_vec_vec {
-            self.pair(block_len)
-        } else {
-            (self.root(block_len), &mut [][..])
-        };
+        let (root_buf, scratch, flat) = self.symbols(block_len, tree.has_vec_vec);
         if block.headers.first() == Some(&crate::unstable::BLOCK_TAG) {
-            decode_experimental(lvl, tree, block_len, block, root_buf, scratch, trace)?;
+            decode_experimental(
+                lvl,
+                tree,
+                block_len,
+                block,
+                root_buf,
+                (scratch, flat),
+                trace,
+            )?;
             return Ok(&root_buf[..block_len]);
         }
         if let Some(res) = try_decode_trivial_root(
@@ -131,24 +135,21 @@ impl DecodeWorkspace {
             out[..block_len].copy_from_slice(decoded);
             return Ok(());
         }
-        let scratch = if !tight && tree.has_vec_vec {
-            aligned_symbols(self.buffer(scratch_capacity(block_len)), SCRATCH_SYM_OFFSET)
+        let (scratch, flat) = if !tight && tree.has_vec_vec {
+            let (buf, flat) = self.buffers(scratch_capacity(block_len));
+            (aligned_symbols(buf, SCRATCH_SYM_OFFSET), flat)
         } else {
-            &mut []
+            (&mut [][..], &mut self.flat)
         };
         if experimental {
-            return decode_experimental(lvl, tree, block_len, block, out, scratch, &mut ());
+            return decode_experimental(lvl, tree, block_len, block, out, (scratch, flat), &mut ());
         }
         let (hdr, body) = (block.headers, block.body);
         let mut bm_buf = [MaybeUninit::<u8>::uninit(); MAX_BM_BYTES];
         let mut no_trace = ();
         let mut dec = DirectDec::new(lvl, tree, hdr, body, &mut bm_buf, &mut no_trace);
         if tight {
-            let (root_buf, scratch) = if tree.has_vec_vec {
-                self.pair(block_len)
-            } else {
-                (self.root(block_len), &mut [][..])
-            };
+            let (root_buf, scratch, _) = self.symbols(block_len, tree.has_vec_vec);
             dec.decode_root_exact(block_len, root_buf, scratch, &mut out[..block_len])?;
             dec.finish()
         } else {
@@ -166,7 +167,7 @@ fn decode_experimental(
     len: usize,
     block: ByteBlock<'_>,
     out: &mut [u8],
-    scratch: &mut [u8],
+    (scratch, flat): (&mut [u8], &mut crate::unstable::FlatScratch),
     trace: &mut impl Trace,
 ) -> Result<()> {
     trace.header_field(0, 1, Field::ExperimentalBlock);
@@ -177,7 +178,7 @@ fn decode_experimental(
     let mut bitmap = [MaybeUninit::uninit(); MAX_BM_BYTES];
     let mut dec = DirectDec::new(lvl, tree, block.headers, block.body, &mut bitmap, trace);
     dec.hcur = 1;
-    dec.experimental = true;
+    dec.experimental = Some(flat);
     dec.subtree(0, len, out, scratch)?;
     dec.finish()
 }
@@ -541,7 +542,7 @@ struct DirectDec<'a, T: Trace, F = Cpu<'a>> {
     bcur: usize,
     trace: &'a mut T,
     err: Option<crate::Error>,
-    experimental: bool,
+    experimental: Option<&'a mut crate::unstable::FlatScratch>,
 }
 
 impl<'a, T: Trace> DirectDec<'a, T> {
@@ -794,7 +795,7 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
             trace,
             fold,
             err: None,
-            experimental: false,
+            experimental: None,
         }
     }
 
@@ -831,7 +832,7 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
         reason = "propagate the leaf-pair flag to the wire parser"
     )]
     fn parse(&mut self, pair: bool, len: usize) -> Result<ParsedNode<'a>> {
-        if self.experimental
+        if self.experimental.is_some()
             && let Some(&id) = self.hdr.get(self.hcur)
             && crate::unstable::BITMAP_TAGS.contains(&id)
         {
@@ -956,6 +957,40 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
                 base_rank,
                 vertical,
             } => {
+                if let Some(flat) = self.experimental.as_deref_mut()
+                    && self.hdr[self.hcur..].starts_with(&[crate::unstable::FLAT, node_idx as u8])
+                {
+                    let h = self.hcur;
+                    self.trace
+                        .header_field(h, h + 2, Field::ExperimentalFlat(node_idx as u8));
+                    let (packed, size, codec) = match flat.read(
+                        &self.hdr[self.hcur..],
+                        &self.body[self.bcur..],
+                        len * usize::from(depth),
+                    ) {
+                        Ok(record) => record,
+                        Err(e) => return self.fail(e),
+                    };
+                    self.trace
+                        .header_field(h + 2, h + 3, Field::ExperimentalCodec(codec));
+                    self.trace
+                        .header_field(h + 3, h + 5, Field::ExperimentalLen(size as u16));
+                    self.trace.field(
+                        self.bcur,
+                        self.bcur + size,
+                        Field::ExperimentalPayload { codec, flat: true },
+                    );
+                    self.hcur += 5;
+                    self.bcur += size;
+                    return Some(self.fold.flat(
+                        out,
+                        len,
+                        packed,
+                        self.tree.flat_c2s(base_rank),
+                        depth,
+                        vertical,
+                    ));
+                }
                 let nbytes = (len * usize::from(depth)).div_ceil(8);
                 let start = self.bcur;
                 let Some(end) = start
