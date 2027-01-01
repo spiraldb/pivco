@@ -97,31 +97,77 @@ fn test_version_1_assignments() {
 
 #[test]
 fn runtime_reader_and_inspector_limits() -> Result<()> {
-    use crate::{ByteDecoder, ByteOptions, BytesView, EncodedBytes, compress_bytes, inspect};
+    use crate::{
+        ByteDecoder, ByteOptions, BytesView, EncodedBytes, Error, compress_bytes, inspect,
+    };
+
     let high = FormatVersion::Unstable;
     assert!(high > FormatVersion::LATEST);
     let mut wire = compress_bytes(b"banana bandana", ByteOptions::pha().with_version(high))?;
     assert_eq!(wire[4], FormatVersion::V1.to_byte());
+
+    // The declared version controls admission even if every block fits in V1.
     wire[4] = high.to_byte();
-    assert!(crate::decompress(&wire).is_err());
-    assert!(crate::decompressed_len(&wire).is_err());
-    assert!(ByteDecoder::for_container(&wire).is_err());
-    assert!(EncodedBytes::from_bytes(&wire).is_err());
-    assert!(BytesView::parse(&wire, &mut Vec::new()).is_err());
-    assert!(inspect::inspect_bytes(&wire).error.is_some());
-    let mut reader = ByteDecoder::new().with_max_version(high);
-    assert_eq!(reader.decompress(&wire)?, b"banana bandana");
-    assert!(
-        inspect::inspect_bytes_with_max_version(&wire, high)
-            .error
-            .is_none()
-    );
+    assert_eq!(crate::ContainerHeader::parse(&wire)?.version, high);
+    let mut trees = Vec::new();
+    for error in [
+        crate::decompress(&wire).err(),
+        crate::decompressed_len(&wire).err(),
+        ByteDecoder::new().decompressed_len(&wire).err(),
+        ByteDecoder::for_container(&wire).err(),
+        EncodedBytes::from_bytes(&wire).err(),
+        BytesView::parse(&wire, &mut trees).err(),
+        inspect::inspect_bytes(&wire).error,
+    ] {
+        assert_eq!(
+            error,
+            Some(Error::UnsupportedVersion {
+                version: high.to_byte()
+            })
+        );
+    }
+
+    let mut reader = ByteDecoder::for_container_with_max_version(&wire, high)?;
+    let mut out = alloc::vec![0; reader.decompressed_len(&wire)?];
+    assert_eq!(reader.decompress_into(&wire, &mut out)?, out.len());
+    assert_eq!(out, b"banana bandana");
+    assert_eq!(reader.decompress(&wire)?, out);
+
+    // Independent buffers and new containers report what their contents need.
+    let view = BytesView::parse_with_max_version(&wire, &mut trees, high)?;
+    assert_eq!(view.version(), FormatVersion::V1);
+    let owned = EncodedBytes::from_bytes_with_max_version(&wire, high)?;
+    assert_eq!(owned.to_bytes()?[4], FormatVersion::V1.to_byte());
+
+    let inspect_limited =
+        |limits| inspect::inspect_bytes_limited_with_max_version(&wire, limits, high);
+    assert_eq!(inspect_limited(inspect::Limits::NONE).error, None);
+    for limits in [
+        inspect::Limits {
+            max_len: out.len() - 1,
+            ..inspect::Limits::NONE
+        },
+        inspect::Limits {
+            max_trees: 0,
+            ..inspect::Limits::NONE
+        },
+    ] {
+        let layout = inspect_limited(limits);
+        assert!(layout.error.is_some());
+        assert_eq!(layout.blocks, []);
+    }
+
+    // Even an unrestricted reader must reject unassigned bytes.
     wire[4] = 254;
-    assert!(reader.decompress(&wire).is_err());
-    assert!(
-        inspect::inspect_bytes_with_max_version(&wire, high)
-            .error
-            .is_some()
-    );
+    for error in [
+        reader.decompressed_len(&wire).err(),
+        reader.decompress(&wire).err(),
+        ByteDecoder::for_container_with_max_version(&wire, high).err(),
+        EncodedBytes::from_bytes_with_max_version(&wire, high).err(),
+        BytesView::parse_with_max_version(&wire, &mut trees, high).err(),
+        inspect::inspect_bytes_with_max_version(&wire, high).error,
+    ] {
+        assert_eq!(error, Some(Error::UnsupportedVersion { version: 254 }));
+    }
     Ok(())
 }
