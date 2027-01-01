@@ -63,6 +63,17 @@ fn unstable_requires_an_explicit_reader_and_writer() -> Result<()> {
 }
 
 #[test]
+fn experimental_tags_are_disjoint_from_numbered_markers() {
+    assert!(crate::BitmapMarker::from_byte(BLOCK_TAG).is_err());
+    for tag in super::BITMAP_TAGS {
+        assert!(crate::BitmapMarker::from_byte(tag).is_err());
+    }
+    for codec in Codec::ALL {
+        assert!(super::BITMAP_TAGS.contains(&(*codec as u8)));
+    }
+}
+
+#[test]
 fn writer_records_the_oldest_version_needed() -> Result<()> {
     // A reused compressor must forget a previous block's experimental win.
     let mut encoder = Compressor::new().with_max_version(Unstable);
@@ -118,6 +129,23 @@ fn block_versions_survive_owned_borrowed_and_independent_buffers() -> Result<()>
             assert_eq!(slice.decode()?, input[start..end]);
             assert_eq!(slice.get(0)?, input[start]);
         }
+        // A V1-only range works even on an explicitly opened mixed view.
+        // Reject a range spanning an experimental block before writing.
+        let mut reader = ByteDecoder::new();
+        let mut out = vec![0; view.len()];
+        for end in [BYTE_BLOCK_SIZE + 1, view.len()] {
+            assert_eq!(
+                view.decode_range_into(0, end, &mut reader, &mut out),
+                Err(Error::UnsupportedVersion { version: 255 })
+            );
+        }
+        assert!(out.iter().all(|&byte| byte == 0));
+        view.decode_range_into(0, 1, &mut reader, &mut out)?;
+        assert_eq!(out[0], input[0]);
+        assert_eq!(
+            crate::decode_symbol_at(view.block_tree(1), view.block(1), BYTE_BLOCK_SIZE, 0),
+            Err(Error::UnsupportedVersion { version: 255 })
+        );
         let start = BYTE_BLOCK_SIZE - 1;
         let end = 2 * BYTE_BLOCK_SIZE + 1;
         assert_eq!(view.decode_range(start, end)?, input[start..end]);
@@ -237,7 +265,6 @@ fn every_candidate_can_win_miri() -> Result<()> {
         );
         assert!(wire.len() < baseline.len());
         assert_eq!(reader.decompress(&wire)?, input);
-        assert!(crate::BitmapMarker::from_byte(codec as u8).is_err());
     }
     Ok(())
 }
