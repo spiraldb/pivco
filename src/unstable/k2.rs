@@ -140,8 +140,9 @@ fn init_tables(recipe: u8) -> &'static Tables {
     unsafe { &*winner }
 }
 
-// Count up to 64 transitions at once. The estimate only skips unlikely wins.
-fn price(src: &[u8]) -> (u8, usize) {
+// Count up to 64 transitions at once, starting in context zero.
+#[inline]
+fn context_counts(src: &[u8]) -> [[u32; 2]; 4] {
     // Every count includes x, so zero-padding a partial word has no effect.
     let mut ones = 0;
     let mut adjacent = 0;
@@ -174,7 +175,7 @@ fn price(src: &[u8]) -> (u8, usize) {
     let pair = |total, n1| [total - n1, n1];
     let prior = previous - ((end >> 6) & 1);
     let both = adjacent - ((end >> 6) & (end >> 7));
-    let counts = [
+    [
         pair(
             n - previous - (prior - both),
             ones - adjacent - (separated - triples),
@@ -182,7 +183,13 @@ fn price(src: &[u8]) -> (u8, usize) {
         pair(prior - both, separated - triples),
         pair(previous - both, adjacent - triples),
         pair(both, triples),
-    ];
+    ]
+}
+
+// Estimate a recipe over one continuous stream. Actual coding resets the
+// context at lane boundaries, so the estimate only skips unlikely wins.
+fn price(src: &[u8]) -> (u8, usize) {
+    let counts = context_counts(src);
     let costs = PROB.map(|p| {
         [
             7. - log2_f64(f64::from(128 - p)),
@@ -365,6 +372,28 @@ mod tests {
     use alloc::vec;
 
     #[test]
+    fn context_counts_match_bitwise_reference() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(916);
+        for n in (1..=17).chain([127, 128, 129, MAX_BYTES]) {
+            let mut bytes: Vec<u8> = (0..n).map(|_| rng.random()).collect();
+            for end in 0..4 {
+                bytes[n - 1] = (bytes[n - 1] & 63) | (end << 6);
+                let mut expected = [[0; 2]; 4];
+                let mut context = 0;
+                for &byte in &bytes {
+                    for i in 0..8 {
+                        let bit = usize::from((byte >> i) & 1);
+                        expected[context][bit] += 1;
+                        context = (context >> 1) | (bit << 1);
+                    }
+                }
+                assert_eq!(context_counts(&bytes), expected);
+            }
+        }
+    }
+
+    #[test]
     fn reverse_window_matches_reference() {
         use rand::{Rng, SeedableRng};
         let mut rng = rand::rngs::StdRng::seed_from_u64(5548);
@@ -436,6 +465,23 @@ mod tests {
     }
 
     #[test]
+    fn k2_compressible_lanes_miri() -> Result<()> {
+        for n in crate::tests::sizes([128, 129, 4096, MAX_BYTES], &[129]) {
+            let runs: Vec<_> = (0..n)
+                .map(|i| if i / 32 % 2 == 0 { 0 } else { 255 })
+                .collect();
+            for src in [vec![0; n], vec![255; n], runs] {
+                let mut wire = Vec::new();
+                assert!(encode(&src, n - 1, &mut wire));
+                let mut out = vec![MaybeUninit::uninit(); n];
+                let decoded = crate::unstable::Codec::K2.decode(&wire, 8 * n, &mut out)?;
+                assert_eq!(decoded, src);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn k2_rejections_miri() -> Result<()> {
         let mut payload = Vec::new();
         assert!(!encode(&[0; 127], usize::MAX, &mut payload));
@@ -468,8 +514,20 @@ mod tests {
         let n = 137;
         let src: Vec<_> = (0..n).map(|i| (i * 131 + 19) as u8).collect();
         for recipe in 0..=255 {
+            let tables = tables(recipe);
+            // The unchecked lookups in decode rely on every transition
+            // staying inside the next context, even for arbitrary input bits.
+            assert_eq!(tables.decode.len(), 4 * SIZE);
+            for &entry in &tables.decode {
+                let bits = entry >> 28;
+                let base = ((entry >> 8) & 0xfff) as usize;
+                let context = usize::from(entry as u8 >> 6);
+                assert!(bits <= LOG);
+                assert_eq!(base / SIZE, context);
+                assert!(base % SIZE + (1 << bits) <= SIZE);
+            }
             let mut payload = vec![recipe; 256];
-            let size = put_bytes(&src, &tables(recipe).encode, &mut payload[1..], 256);
+            let size = put_bytes(&src, &tables.encode, &mut payload[1..], 256);
             let mut out = vec![MaybeUninit::uninit(); n];
             decode(&payload[..size], 8 * n, &mut out)?;
             for (i, &b) in src.iter().enumerate() {

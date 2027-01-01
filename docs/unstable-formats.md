@@ -68,8 +68,16 @@ and selection order. Each tag has a single interpretation across node types.
 
 ## K2 (`0x41`)
 
-Four two-bit probability indices describe the contexts. Eight byte lanes
-share a reverse bitstream with eight 10-bit states and a stop bit.
+K2 models each bit using the previous two bits, in least-significant-bit
+first order. The first byte holds four two-bit indices. For context `c`,
+bits `2*c` and `2*c+1` select the probability of a one from
+`[4, 32, 96, 124] / 128`. The most recent bit is the high bit of `c`.
+
+For a region of `n` bytes (128 to 32,768), lanes 0 through 6 each cover
+`ceil(n / 8)` consecutive bytes and lane 7 takes the rest. Each lane starts
+in context zero. The reverse bitstream ends with eight 10-bit states and a
+stop bit. After removing the stop bit, the decoder reads the states in
+lane order and advances each active lane by one byte per round.
 
 ## Lagged XOR (`0x40`)
 
