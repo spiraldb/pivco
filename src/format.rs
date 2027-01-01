@@ -28,8 +28,8 @@ use crate::TreeOpcode;
 /// select [`Self::Unstable`] to allow experimental payloads in addition.
 /// Header byte 4 records the minimum required format, independent of the limit.
 ///
-/// Each numbered version adds values to the one before it and never changes an existing value, so a
-/// reader of version `N` decodes every stream of versions `1..=N`. Each assigned tree opcode
+/// A numbered version inherits earlier assignments. Readers for version `N` decode every frozen
+/// numbered format through `N`. Drafts can change between builds. Each assigned tree opcode
 /// ([`TreeOpcode::since`](crate::TreeOpcode::since)), bitmap marker
 /// ([`BitmapMarker::since`](crate::BitmapMarker::since)) and feature bit
 /// ([`FormatFeatures::since`]) records the version that introduced it. A stream's version is
@@ -122,7 +122,11 @@ impl FormatVersion {
     /// Whether this numbered format carries a permanent compatibility promise.
     #[must_use]
     pub const fn is_frozen(self) -> bool {
-        match Self::LATEST_FROZEN {
+        self.is_frozen_at(Self::LATEST_FROZEN)
+    }
+
+    const fn is_frozen_at(self, boundary: Option<Self>) -> bool {
+        match boundary {
             Some(last) => self.to_byte() <= last.to_byte(),
             None => false,
         }
@@ -333,5 +337,17 @@ impl FormatFeatures {
 impl fmt::Debug for FormatFeatures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "FormatFeatures({:#x})", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FormatVersion::{Unstable, V1};
+
+    #[test]
+    fn first_freeze_only_covers_v1() {
+        assert!(!V1.is_frozen_at(None));
+        assert!(V1.is_frozen_at(Some(V1)));
+        assert!(!Unstable.is_frozen_at(Some(V1)));
     }
 }

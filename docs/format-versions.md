@@ -10,22 +10,38 @@ Crate releases do not advance the freeze boundary.
 ## Choosing a version
 
 Writers, readers and inspection default to V1. Set a maximum at runtime
-to allow experimental payloads. Both versions use
-the same [PVCO container](../FORMAT.md#byte-container).
+to allow experimental payloads. All streams use the same
+[PVCO container](../FORMAT.md#byte-container).
 
 | Maximum | Header byte at offset 4 | Permitted encodings |
 | --- | --- | --- |
 | `FormatVersion::V1` | `1` | The V1 draft, including raw, constant, sparse and rANS bitmaps |
-| `FormatVersion::Unstable` | `255` if an experiment wins, otherwise `1` | V1 plus any experimental encodings available in that build |
+| `FormatVersion::Unstable` | `255` if the output uses an experimental encoding, otherwise `1` | V1 plus any experimental encodings available in that build |
 
 The writer records the oldest version that can read the actual output.
-A reader rejects a stream above its maximum. Hosts storing independent
-buffers should record the version reported by `BytesView::version()` and
-check it against their readers' capabilities.
+A reader rejects a stream above its maximum. For example, when V2 opens,
+a writer targeting V2 still emits a V1 header if all its choices fit V1.
+A V1 reader accepts that stream and rejects a V2 header.
+
+Hosts storing independent buffers should record the version reported by
+`BytesView::version()` and check it against their readers' capabilities.
 
 `Unstable` sorts above every numbered version and never freezes.
 `FormatVersion::ALL` lists only numbered versions. `LATEST` is V1 and
 `LATEST_FROZEN` is `None`. Use `is_frozen()` before promising persistence.
+
+## Opening the next numbered draft
+
+For example, once V1 is frozen, open V2 for the next set of promotions.
+
+1. Add `V2 = 2` to [`FormatVersion`](../src/format.rs), recognize byte `2`
+   in `from_byte`, append V2 to `ALL` and advance `LATEST`. Keep `0xff`
+   reserved for Unstable. Leave `LATEST_FROZEN` at V1.
+2. List only the values V2 introduces. V2 inherits every V1 assignment.
+   Update the [version table](../FORMAT.md#format-versions) and document
+   the new default. Applications targeting frozen readers can pin V1.
+3. Add a V2 [golden corpus](../tests/golden/README.md) with `frozen: None`
+   alongside V1. Keep the frozen files and their checksums unchanged.
 
 ## Promoting one feature
 

@@ -66,7 +66,8 @@ block’s two spans.
 
 ## Extension rules
 
-Once the format is frozen, extensions follow these rules.
+These rules protect every frozen numbered format. Drafts and experimental
+encodings may change until the format owner freezes a numbered version.
 
 1. **Every value not listed here is reserved, and readers reject it.** This covers tree opcodes,
    bitmap markers, rANS variants and feature bits. A reader fails with an error instead of
@@ -77,11 +78,10 @@ Once the format is frozen, extensions follow these rules.
 3. **Readers check everything at load time.** Feature bits and the tree are checked once per
    stream. Markers are checked once per node per block. The per-value loops never branch on
    format options, so reserving space costs nothing per value.
-4. **Writers emit the oldest encoding that represents the data.** A stream that uses no new
-   feature stays readable by every older reader, and records the oldest
-   [format version](#format-versions) that reads it.
-5. **New data can need a new reader. Old data never does.** Every reader decodes everything that
-   older writers produced.
+4. **Writers record the oldest version that supports their encoding choices.**
+   For example, a writer targeting V2 still records V1 if it uses only V1 values.
+5. **New readers decode earlier frozen formats.** A reader for version `N` must
+   read every frozen numbered version through `N`.
 
 ### Where a change goes
 
@@ -389,7 +389,7 @@ bodies       [body_0   ][body_1   ]    ...   [body_(B-1)   ]
 ```
 
 - The header offset is `h_i`. Block `b` uses `headers[h_b..h_(b+1)]` without padding.
-  Raw blocks, leaf roots and uncompressed flat roots have empty header spans.
+  In V1, raw blocks, leaf roots and flat roots have empty header spans.
 - The body offset is `off_i = e_i & 0x7FFF_FFFF`. Bit 31 of `e_(b+1)` flags block `b` as raw.
   Block `b` uses `bodies[off_b..off_(b+1)]`, including trailing padding. Body offsets are
   multiples of four, independent of the alignment of the buffer address.
