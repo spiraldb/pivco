@@ -327,6 +327,9 @@ impl ContainerHeader {
 
     /// Parses the header at the start of `bytes`.
     ///
+    /// This recognizes every assigned version, including [`FormatVersion::Unstable`].
+    /// The container reader enforces its configured maximum before decoding.
+    ///
     /// # Errors
     ///
     /// Returns an error if `bytes` is shorter than the header, the magic differs, the version is
