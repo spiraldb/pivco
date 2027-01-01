@@ -100,8 +100,8 @@ def identity(worker):
 def invoke(worker, settings, phase, output, **extra):
     options = dict(settings, **extra)
     command = [worker, options.pop("file"), "--output", output]
-    if phase == "measure":
-        command.append("--measure")
+    if phase in ("measure", "screen"):
+        command.append("--" + phase)
     for key, value in options.items():
         if key == "include_default":
             if value:
@@ -169,16 +169,35 @@ def sample(rows, limit):
     return chosen
 
 
+def write_candidates(path, candidates):
+    with path.open("x") as f:
+        for wire, label in candidates.items():
+            print(json.dumps(dict(label=label, tree=wire)), file=f)
+
+
+def screen(worker, settings, sample, wires):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "sample"
+        source.write_bytes(sample)
+        trees = Path(tmp) / "trees.jsonl"
+        result = Path(tmp) / "scores.jsonl"
+        candidates = dict.fromkeys(wires, "trial")
+        write_candidates(trees, candidates)
+        invoke(worker, dict(settings, file=source), "screen", result, trees=trees)
+        scores = {}
+        for line in result.read_text().splitlines():
+            row = json.loads(line)
+            scores[row["tree"]] = row["bytes"], row["column_ns"]
+        if scores.keys() != {w.lower() for w in candidates}:
+            raise ValueError("incomplete screening batch")
+        return {w: scores[w.lower()] for w in candidates}
+
+
 def measure(worker, settings, candidates, rounds):
     with tempfile.TemporaryDirectory() as tmp:
         trees = Path(tmp) / "candidates.jsonl"
         result = Path(tmp) / "times.jsonl"
-        trees.write_text(
-            "".join(
-                json.dumps(dict(label=name, tree=wire)) + "\n"
-                for wire, name in candidates.items()
-            )
-        )
+        write_candidates(trees, candidates)
         invoke(worker, settings, "measure", result, trees=trees, rounds=rounds)
         rows = []
         for line in result.read_text().splitlines():

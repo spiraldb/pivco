@@ -51,6 +51,41 @@ fn standalone_search() {
 }
 
 #[test]
+fn screen_prices_raw_blocks() {
+    let dir = std::env::temp_dir().join(format!("pivco-screen-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let input = dir.join("input");
+    let trees = dir.join("trees.jsonl");
+    let scores = dir.join("scores.jsonl");
+    let data: Vec<u8> = (0..pivco::BYTE_BLOCK_SIZE).map(|i| i as u8).collect();
+    std::fs::write(&input, data).unwrap();
+    let symbols: String = (0u8..=255).map(|x| format!("{x:02x}")).collect();
+    std::fs::write(
+        &trees,
+        serde_json::json!({"tree": format!("08{symbols}")}).to_string(),
+    )
+    .unwrap();
+    let result = oracle()
+        .arg(input)
+        .args(["--backend", "avx2", "--screen", "--trees"])
+        .arg(trees)
+        .arg("-o")
+        .arg(&scores)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let row: serde_json::Value = serde_json::from_slice(&std::fs::read(scores).unwrap()).unwrap();
+    let model = pivco::cost::Model::new(pivco::cost::Target::Avx2);
+    let raw = pivco::cost::oracle::raw_decode_ns(model, pivco::BYTE_BLOCK_SIZE).unwrap();
+    assert_eq!(row["column_ns"], raw);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn reject_unknown_flag() {
     let result = oracle().args(["input", "--unknown", "0"]).output().unwrap();
     assert!(!result.status.success());
@@ -74,7 +109,7 @@ fn measure_and_replay() {
     let input = dir.join("input");
     let trees = dir.join("trees.jsonl");
     let times = dir.join("times.jsonl");
-    std::fs::write(&input, b"abbcccccdddddddd".repeat(1024)).unwrap();
+    std::fs::write(&input, b"abbcccccdddddddd".repeat(2200)).unwrap();
     let invalid = oracle()
         .arg(&input)
         .args(["--measure", "--rounds", "6"])
@@ -130,6 +165,39 @@ fn measure_and_replay() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
+    let scores = dir.join("scores.jsonl");
+    let screen = oracle()
+        .arg(&input)
+        .args(["--screen", "--trees"])
+        .arg(&trees)
+        .arg("-o")
+        .arg(&scores)
+        .output()
+        .unwrap();
+    assert!(
+        screen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&screen.stderr)
+    );
+    let scores = std::fs::read_to_string(scores).unwrap();
+    let mut expected: std::collections::BTreeMap<_, _> = rows
+        .iter()
+        .filter(|r| {
+            r["labels"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("candidate"))
+        })
+        .map(|r| (r["tree"].as_str().unwrap(), r))
+        .collect();
+    assert!(!expected.is_empty());
+    for line in scores.lines() {
+        let score: serde_json::Value = serde_json::from_str(line).unwrap();
+        let measured = expected.remove(score["tree"].as_str().unwrap()).unwrap();
+        assert_eq!(score["bytes"], measured["bytes"]);
+        assert_eq!(score["column_ns"], measured["column_ns"]);
+    }
+    assert!(expected.is_empty());
     let labels: Vec<Vec<&str>> = rows
         .iter()
         .map(|r| {

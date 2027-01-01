@@ -260,6 +260,84 @@ fn verify_decode(
     Ok(())
 }
 
+fn read_trees(path: &std::path::Path, candidates: &mut Candidates) -> Result<()> {
+    for line in fs::read_to_string(path)?.lines() {
+        let row: serde_json::Value = serde_json::from_str(line)?;
+        let wire = row["tree"]
+            .as_str()
+            .ok_or("expected a JSON object with a hex `tree`")?;
+        // Search rows carry no label; a label must not claim a preset's name.
+        let label = match row.get("label") {
+            None => "candidate",
+            Some(name) => match name.as_str() {
+                Some(name)
+                    if !name.is_empty()
+                        && !name.starts_with('@')
+                        && !matches!(name, "fast" | "exact" | "default")
+                        && preset(name).is_none() =>
+                {
+                    name
+                }
+                _ => {
+                    return Err("expected a non-empty `label` that does not start \
+                                 with @ or name fast, exact, default or a preset"
+                        .into());
+                }
+            },
+        };
+        let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+        let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
+        if !labels.iter().any(|name| name == label) {
+            labels.push(label.into());
+        }
+    }
+    Ok(())
+}
+
+/// Price the actual encoded blocks, including any raw fallback. Reuse the sample
+/// histograms and a single output buffer across the entire candidate batch.
+pub(super) fn screen(
+    input: &[u8],
+    model: pivco::cost::Model,
+    pha: bool,
+    args: &ArgMatches,
+) -> Result<()> {
+    let mut candidates = Candidates::new();
+    read_trees(args.get_one::<PathBuf>("trees").unwrap(), &mut candidates)?;
+    if candidates.is_empty() {
+        return Err("no trees to screen".into());
+    }
+    let mut out = super::output(args)?.expect("--screen requires --output");
+    let counts: Vec<_> = input
+        .chunks(pivco::BYTE_BLOCK_SIZE)
+        .map(histogram)
+        .collect();
+    let mut encoder = ByteEncoder::new();
+    let mut buf = Vec::new();
+    let mut trees = Vec::new();
+    for wire in candidates.keys() {
+        let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
+        buf.clear();
+        encoder.compress_with_tree_into(input, &tree, options(false, pha), &mut buf)?;
+        let view = BytesView::parse(&buf, &mut trees)?;
+        let mut ns = 0.;
+        for (b, hist) in counts.iter().enumerate() {
+            let rows = view.block_len(b);
+            ns += if view.block_is_raw(b) {
+                raw_decode_ns(model, rows)?
+            } else {
+                model
+                    .estimate(view.block_tree(b), hist, rows, pha)?
+                    .decode_ns()
+            };
+        }
+        let row = serde_json::json!({"tree": wire, "bytes": buf.len(), "column_ns": ns});
+        writeln!(out, "{row}")?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 impl Column {
     pub(super) fn measure(&self, args: &ArgMatches) -> Result<()> {
         let mut candidates = Candidates::new();
@@ -270,36 +348,7 @@ impl Column {
                 .push(label.into());
         }
         if let Some(path) = args.get_one::<PathBuf>("trees") {
-            for line in fs::read_to_string(path)?.lines() {
-                let row: serde_json::Value = serde_json::from_str(line)?;
-                let wire = row["tree"]
-                    .as_str()
-                    .ok_or("expected a JSON object with a hex `tree`")?;
-                // Search rows carry no label; a label must not claim a preset's name.
-                let label = match row.get("label") {
-                    None => "candidate",
-                    Some(name) => match name.as_str() {
-                        Some(name)
-                            if !name.is_empty()
-                                && !name.starts_with('@')
-                                && !matches!(name, "fast" | "exact" | "default")
-                                && preset(name).is_none() =>
-                        {
-                            name
-                        }
-                        _ => {
-                            return Err("expected a non-empty `label` that does not start \
-                                 with @ or name fast, exact, default or a preset"
-                                .into());
-                        }
-                    },
-                };
-                let tree = PivcoTree::from_bytes(&unhex(wire)?)?;
-                let labels = candidates.entry(hex(&tree.to_bytes())).or_default();
-                if !labels.iter().any(|name| name == label) {
-                    labels.push(label.into());
-                }
-            }
+            read_trees(path, &mut candidates)?;
         } else {
             sample(
                 self.search(args, &mut None)?,
