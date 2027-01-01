@@ -832,7 +832,8 @@ impl<'a, T: Trace, F: DecodeFold> DirectDec<'a, T, F> {
     )]
     fn parse(&mut self, pair: bool, len: usize) -> Result<ParsedNode<'a>> {
         if self.experimental
-            && let Some(&id @ 0x40..=0x4f) = self.hdr.get(self.hcur)
+            && let Some(&id) = self.hdr.get(self.hcur)
+            && crate::unstable::BITMAP_TAGS.contains(&id)
         {
             let codec = crate::unstable::Codec::parse(id)?;
             self.trace
