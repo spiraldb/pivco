@@ -29,11 +29,10 @@
 //!
 //! <div class="warning">
 //!
-//! The wire format is not stable yet, and it will likely change. While the format is under active
-//! development, releases carry a `SemVer` prerelease tag (`0.1.0-unstable.1`, `0.1.0-unstable.2`,
-//! …). Any `-unstable.N` release may change the bytes it writes, and a new release may be unable
-//! to read data written by an older one. Store only data that you can encode again from its
-//! source. Once the wire format is frozen, the `-unstable.N` suffix will be dropped.
+//! All wire formats are currently unstable, including the version 1 draft.
+//! Keep the original data until you can target a [frozen format](FormatVersion::is_frozen).
+//! Use [`FormatVersion::Unstable`] explicitly to permit experimental encodings
+//! when writing, reading or inspecting a container. A crate release does not freeze a format.
 //!
 //! </div>
 //!
@@ -68,8 +67,8 @@
 //!
 //! ## Extending the format
 //!
-//! These rules describe how the format will evolve once it is stable. Until then, a release may
-//! break them.
+//! These rules apply permanently to each frozen version. New wire values
+//! start in Unstable and enter numbered formats by explicit selection.
 //!
 //! Every value the format does not list is reserved, and readers reject it instead of guessing.
 //! That covers tree opcodes, bitmap markers, rANS variants and feature bits. A value, once

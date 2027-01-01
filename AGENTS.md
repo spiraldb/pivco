@@ -50,8 +50,8 @@ add `_miri` to its name.
 # Golden files
 
 `tests/golden/` holds encoded containers that every reader must decode (see
-`tests/golden/README.md`). Until the crate leaves `-unstable` and the owner freezes a format
-version, they are snapshots, not a freeze:
+`tests/golden/README.md`). The [format lifecycle](docs/format-versions.md) is independent of
+crate releases. Each draft's files are snapshots until the owner freezes that version:
 
 - If a golden test fails, decide first whether your change is meant to change the wire format.
   If not, fix the change, never the files.

@@ -6,8 +6,9 @@
 Each file here is a PIVCO byte container, with the input it must decode to. They are how a
 change to what streams decode to fails in CI rather than in someone's data.
 
-**The format is not frozen yet.** While the crate's version is `-unstable`, these files are
-snapshots: a deliberate wire format change regenerates them in the same pull request. Once a
+**No version is frozen yet.** Until the owner [freezes a numbered
+format](../../docs/format-versions.md), its files are snapshots. Regenerate them in the
+same pull request as a deliberate change to the draft. Once a
 [format version](../../FORMAT.md#format-versions) is frozen, its files never change and every
 reader must decode them for as long as it reads that version.
 
@@ -33,19 +34,19 @@ bitmap and every vertical depth.
 
 - **When a golden test fails, first decide whether the change meant to change the wire format.**
   If it did not, the change is wrong: fix it, never the files.
-- **While unstable, a deliberate wire format change regenerates the files** in the same pull
+- **A deliberate change to a draft regenerates its files** in the same pull
   request, which says so in its description:
 
   ```sh
   RUSTFLAGS="--cfg pivco_bless" PIVCO_BLESS=force cargo test --lib --features std golden::bless -- --ignored
   ```
 
-  A version stays unstable while its `frozen` entry in `src/tests/golden/mod.rs` is `None`.
-- **Frozen versions never change.** The owner freezes a version when the crate leaves
-  `-unstable`, by recording each file's checksum in its `frozen` entry (the bless test prints
-  them with `--nocapture`). From then on the bless test refuses to write the version's files
-  and a test fails if one changes. A change that needs different bytes needs a new format
-  version.
+  A numbered version stays a draft while its `frozen` entry in `src/tests/golden/mod.rs` is `None`.
+- **Frozen versions never change.** The owner freezes a version by advancing
+  `FormatVersion::LATEST_FROZEN` and recording each file's checksum in its `frozen` entry.
+  Run the bless test with `--nocapture` to print checksums. After the freeze, the bless
+  test refuses to write those files and a test fails if one changes. Changes that need
+  different bytes belong in a new format version.
 - **Add a case** for each new opcode, marker or feature, in the files of the version that
   introduces it. A new version gets a new directory (`v2/`) and its own `CASES`.
 - Keep inputs as formulas or seeded `SplitMix64` streams in the case code, never as files of
